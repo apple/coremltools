@@ -3015,3 +3015,35 @@ class TestCoreMLWeightMetaData:
         )
         assert "w_1" in ops_metadata_dict
         assert ops_metadata_dict["w_1"].child_ops[0].params_name_mapping["y"] == "w_1"
+
+    @staticmethod
+    def test_get_weights_metadata_list_input():
+        """
+        Ops like concat take a list of vars as one input. A const inside such a list
+        is reported with the index of its position.
+        """
+        @mb.program(
+            input_specs=[
+                mb.TensorSpec(shape=(1, 30, 10, 10)),
+            ],
+        )
+        def prog(x):
+            w = mb.const(val=np.random.rand(1, 50, 10, 10).astype(np.float32), name="w_1")
+            return mb.concat(values=[x, w], axis=1, name="concat_1")
+
+        mlmodel = ct.convert(
+            prog,
+            convert_to="mlprogram",
+            compute_precision=ct.precision.FLOAT32,
+        )
+
+        ops_metadata_dict = ct.optimize.coreml.get_weights_metadata(
+            mlmodel,
+            weight_threshold=100,
+        )
+        assert len(ops_metadata_dict) == 1
+        child_ops = ops_metadata_dict["w_1"].child_ops
+        assert len(child_ops) == 1
+        assert child_ops[0].name == "concat_1"
+        assert child_ops[0].op_type == "concat"
+        assert child_ops[0].params_name_mapping == {"values[1]": "w_1"}
