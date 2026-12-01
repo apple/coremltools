@@ -477,7 +477,12 @@ def get_weights_metadata(mlmodel: "_model.MLModel", weight_threshold: int = 2048
             visited.add(child_op)
             params_name_mapping = OrderedDict()
             for k, v in child_op.inputs.items():
-                if _is_valid_const(v.val, weight_threshold):
+                if isinstance(v, (list, tuple)):
+                    # Ops such as concat take a tuple of vars as a single input.
+                    for i, var in enumerate(v):
+                        if _is_valid_const(var.val, weight_threshold):
+                            params_name_mapping[f"{k}[{i}]"] = var.op.name
+                elif _is_valid_const(v.val, weight_threshold):
                     params_name_mapping[k] = v.op.name
             child_ops.append(
                 CoreMLOpMetaData(
