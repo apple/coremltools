@@ -7272,6 +7272,9 @@ def zeros_like(context, node):
     else:
         if src_np_type == np.bool_:
             zeros = mb.logical_xor(x=x, y=x)
+        elif np.issubdtype(src_np_type, np.floating):
+            # x - x is nan, not 0, where x is inf or nan, so fill instead.
+            zeros = mb.fill(shape=shape, value=src_np_type(0))
         else:
             zeros = mb.sub(x=x, y=x)
         if src_np_type != dst_np_type:
