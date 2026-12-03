@@ -1000,13 +1000,16 @@ class TestPassFusePow2Sqrt:
     Input graph:
     input --> pow(2) --> sqrt --> output
     Output graph:
-    input --> output
+    input --> abs --> output
+
+    Input graph:
+    input --> sqrt --> pow(2) --> output
+    Output graph:
+    input --> identity --> output
     """
 
     @pytest.mark.skipif(ct.utils._macos_version() < (12, 0), reason="mlprogram predict available only on macOS12+")
-    @pytest.mark.parametrize(
-        "reverse_order", itertools.product([True, False]),
-    )
+    @pytest.mark.parametrize("reverse_order", [True, False])
     def test_fuse(self, reverse_order):
         x_shape = tuple(np.random.randint(low=1, high=4, size=5))
 
@@ -1023,7 +1026,7 @@ class TestPassFusePow2Sqrt:
         )
 
         assert set(get_op_types_in_program(prev_prog)) == set(("pow", "sqrt"))
-        assert get_op_types_in_program(program) == ["identity"]
+        assert get_op_types_in_program(program) == ["identity" if reverse_order else "abs"]
 
         assert_model_is_valid(
             program=program,
@@ -1033,9 +1036,28 @@ class TestPassFusePow2Sqrt:
         )
 
     @pytest.mark.skipif(ct.utils._macos_version() < (12, 0), reason="mlprogram predict available only on macOS12+")
-    @pytest.mark.parametrize(
-        "reverse_order", itertools.product([True, False]),
-    )
+    def test_fuse_pow_sqrt_negative_input_numerics(self):
+        """sqrt(pow(x, 2)) is |x|, not x."""
+        x_shape = (2, 5)
+
+        @mb.program(input_specs=[mb.TensorSpec(shape=x_shape)])
+        def program(x):
+            return mb.sqrt(x=mb.pow(x=x, y=2.0))
+
+        mlmodel = ct.convert(
+            program,
+            convert_to="mlprogram",
+            compute_precision=ct.precision.FLOAT32,
+            compute_units=ct.ComputeUnit.CPU_ONLY,
+        )
+        assert "abs" in get_op_types_in_program(mlmodel._mil_program)
+
+        x = np.array([[-3.0, -1.5, 0.0, 1.5, 3.0], [-0.25, 2.0, -7.0, 0.5, -1.0]], dtype=np.float32)
+        out = list(mlmodel.predict({"x": x}).values())[0]
+        np.testing.assert_allclose(out, np.abs(x), rtol=1e-6, atol=1e-6)
+
+    @pytest.mark.skipif(ct.utils._macos_version() < (12, 0), reason="mlprogram predict available only on macOS12+")
+    @pytest.mark.parametrize("reverse_order", [True, False])
     def test_illegal_pow(self, reverse_order):
         x_shape = tuple(np.random.randint(low=1, high=4, size=5))
 
@@ -1106,9 +1128,7 @@ class TestPassFusePow2Sqrt:
         )
 
     @pytest.mark.skipif(ct.utils._macos_version() < (12, 0), reason="mlprogram predict available only on macOS12+")
-    @pytest.mark.parametrize(
-        "reverse_order", itertools.product([True, False]),
-    )
+    @pytest.mark.parametrize("reverse_order", [True, False])
     def test_multiple_nodes(self, reverse_order):
         x_shape = tuple(np.random.randint(low=1, high=4, size=5))
 
@@ -1133,7 +1153,12 @@ class TestPassFusePow2Sqrt:
         )
 
         assert set(get_op_types_in_program(prev_prog)) == set(("mul", "pow", "sqrt", "reduce_argmax", "reshape"))
-        assert get_op_types_in_program(program) == ["mul", "identity", "reduce_argmax", "reshape"]
+        assert get_op_types_in_program(program) == [
+            "mul",
+            "identity" if reverse_order else "abs",
+            "reduce_argmax",
+            "reshape",
+        ]
 
         assert_model_is_valid(
             program=program,
