@@ -48,7 +48,7 @@ if _HAS_TF_1 or _HAS_TF_2:
 
 try:
     from ..libmodelpackage import ModelPackage as _ModelPackage
-except:
+except Exception:
     _ModelPackage = None
 
 try:
@@ -67,7 +67,7 @@ except Exception as e:
 _HAS_PIL = True
 try:
     from PIL import Image as _PIL_IMAGE
-except:
+except ImportError:
     _HAS_PIL = False
 
 
