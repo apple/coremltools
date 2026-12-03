@@ -3431,6 +3431,76 @@ class TestConvBatchNormFusion:
         )
 
 
+    @pytest.mark.skipif(not _IS_MACOS, reason="Prediction requires macOS.")
+    @pytest.mark.parametrize(
+        "rank, groups, conv_type",
+        itertools.product([3, 4, 5], [2, 3], ["conv", "conv_transpose"]),
+    )
+    def test_grouped_conv_numerics(self, rank, groups, conv_type):
+        """
+        The fused weight must scale each output channel by its own batch_norm factor. For a
+        grouped conv_transpose the weight is [Cin, Cout / groups, *D_in], so output channel
+        g * (Cout / groups) + j is not row g * (Cout / groups) + j of the transposed weight.
+        """
+        np.random.seed(0)
+        Cin, Cout = 6, 12
+        spatial = {3: (5,), 4: (5, 4), 5: (5, 4, 3)}[rank]
+        kernel = {3: (2,), 4: (2, 3), 5: (2, 3, 2)}[rank]
+        is_deconv = conv_type == "conv_transpose"
+        weight_shape = (Cin, Cout // groups) + kernel if is_deconv else (Cout, Cin // groups) + kernel
+        conv_weight = np.random.rand(*weight_shape).astype(np.float32) - 0.5
+        conv_bias = np.random.rand(Cout).astype(np.float32)
+        gamma = np.random.rand(Cout).astype(np.float32) * 4 - 2
+        beta = np.random.rand(Cout).astype(np.float32)
+        mean = np.random.rand(Cout).astype(np.float32)
+        variance = np.random.rand(Cout).astype(np.float32) + 0.5
+        epsilon = 1e-5
+        input_shape = (2, Cin) + spatial
+
+        @mb.program(input_specs=[mb.TensorSpec(shape=input_shape)])
+        def prog(x):
+            conv = mb.conv_transpose if is_deconv else mb.conv
+            x = conv(x=x, weight=conv_weight, bias=conv_bias, groups=groups)
+            return mb.batch_norm(
+                x=x, mean=mean, variance=variance, gamma=gamma, beta=beta, epsilon=epsilon
+            )
+
+        apply_pass_and_basic_check(prog, "common::fuse_conv_batchnorm")
+        assert get_op_types_in_program(prog) == [conv_type]
+
+        x = np.random.rand(*input_shape).astype(np.float32)
+        torch_conv = {
+            (3, False): torch.nn.functional.conv1d,
+            (4, False): torch.nn.functional.conv2d,
+            (5, False): torch.nn.functional.conv3d,
+            (3, True): torch.nn.functional.conv_transpose1d,
+            (4, True): torch.nn.functional.conv_transpose2d,
+            (5, True): torch.nn.functional.conv_transpose3d,
+        }[(rank, is_deconv)]
+        expected = torch.nn.functional.batch_norm(
+            torch_conv(
+                torch.from_numpy(x),
+                torch.from_numpy(conv_weight),
+                torch.from_numpy(conv_bias),
+                groups=groups,
+            ),
+            torch.from_numpy(mean),
+            torch.from_numpy(variance),
+            torch.from_numpy(gamma),
+            torch.from_numpy(beta),
+            eps=epsilon,
+        ).numpy()
+
+        mlmodel = ct.convert(
+            prog,
+            convert_to="mlprogram",
+            compute_precision=ct.precision.FLOAT32,
+            compute_units=ct.ComputeUnit.CPU_ONLY,
+        )
+        out = list(mlmodel.predict({"x": x}).values())[0]
+        np.testing.assert_allclose(out, expected, rtol=1e-4, atol=1e-4)
+
+
 class TestConvBiasFusion:
     @staticmethod
     def get_conv(x, name, Cin=3, Cout=3):
@@ -4045,6 +4115,62 @@ class TestConvScaleFusion:
             expected_output_shapes={block.outputs[0].name: output_shape},
             backend=backend,
         )
+
+
+    @pytest.mark.skipif(not _IS_MACOS, reason="Prediction requires macOS.")
+    @pytest.mark.parametrize(
+        "rank, groups, conv_type, scale_op",
+        itertools.product([3, 4], [2, 3], ["conv", "conv_transpose"], ["mul", "real_div"]),
+    )
+    def test_grouped_conv_numerics(self, rank, groups, conv_type, scale_op):
+        """
+        A per-channel scale must land on the kernel of its own output channel. For a grouped
+        conv_transpose the weight is [Cin, Cout / groups, *D_in], so output channel
+        g * (Cout / groups) + j is not row g * (Cout / groups) + j of the transposed weight.
+        """
+        np.random.seed(0)
+        Cin, Cout = 6, 12
+        spatial = (5,) if rank == 3 else (5, 4)
+        kernel = (2,) if rank == 3 else (2, 3)
+        is_deconv = conv_type == "conv_transpose"
+        weight_shape = (Cin, Cout // groups) + kernel if is_deconv else (Cout, Cin // groups) + kernel
+        conv_weight = np.random.rand(*weight_shape).astype(np.float32) - 0.5
+        conv_bias = np.random.rand(Cout).astype(np.float32)
+        scale = (np.arange(Cout).astype(np.float32) + 1.0).reshape((Cout,) + (1,) * (rank - 2))
+        input_shape = (2, Cin) + spatial
+
+        @mb.program(input_specs=[mb.TensorSpec(shape=input_shape)])
+        def prog(x):
+            conv = mb.conv_transpose if is_deconv else mb.conv
+            x = conv(x=x, weight=conv_weight, bias=conv_bias, groups=groups)
+            return getattr(mb, scale_op)(x=x, y=scale)
+
+        apply_pass_and_basic_check(prog, "common::fuse_conv_scale")
+        assert get_op_types_in_program(prog) == [conv_type]
+
+        x = np.random.rand(*input_shape).astype(np.float32)
+        torch_conv = {
+            (3, False): torch.nn.functional.conv1d,
+            (4, False): torch.nn.functional.conv2d,
+            (3, True): torch.nn.functional.conv_transpose1d,
+            (4, True): torch.nn.functional.conv_transpose2d,
+        }[(rank, is_deconv)]
+        expected = torch_conv(
+            torch.from_numpy(x),
+            torch.from_numpy(conv_weight),
+            torch.from_numpy(conv_bias),
+            groups=groups,
+        ).numpy()
+        expected = expected * scale if scale_op == "mul" else expected / scale
+
+        mlmodel = ct.convert(
+            prog,
+            convert_to="mlprogram",
+            compute_precision=ct.precision.FLOAT32,
+            compute_units=ct.ComputeUnit.CPU_ONLY,
+        )
+        out = list(mlmodel.predict({"x": x}).values())[0]
+        np.testing.assert_allclose(out, expected, rtol=1e-4, atol=1e-4)
 
 
 class TestFusePadConv(unittest.TestCase):

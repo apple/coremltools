@@ -329,6 +329,29 @@ class compose_conv1d(AbstractGraphPass):
         return False
 
 
+def _scale_conv_weight_per_output_channel(
+    conv_weight: np.ndarray, scale: np.ndarray, groups: int, is_deconv: bool
+) -> np.ndarray:
+    """
+    Multiply the kernel of every output channel ``c`` of a conv / conv_transpose by ``scale[c]``.
+
+    conv weight has shape [Cout, Cin / groups, *D_in], so output channel ``c`` is ``weight[c]``.
+
+    conv_transpose weight has shape [Cin, Cout / groups, *D_in]. Output channel
+    ``g * (Cout / groups) + j`` belongs to group ``g`` and reads
+    ``weight[g * (Cin / groups):(g + 1) * (Cin / groups), j]``, so the weight has to be split
+    by group before the per-channel scale can be applied.
+    """
+    spatial_rank = len(conv_weight.shape) - 2
+    if not is_deconv:
+        return conv_weight * np.reshape(scale, [-1, 1] + [1] * spatial_rank)
+
+    cin, cout_per_group = conv_weight.shape[0], conv_weight.shape[1]
+    grouped_shape = [groups, cin // groups, cout_per_group] + list(conv_weight.shape[2:])
+    grouped_scale = np.reshape(scale, [groups, 1, cout_per_group] + [1] * spatial_rank)
+    return np.reshape(np.reshape(conv_weight, grouped_shape) * grouped_scale, conv_weight.shape)
+
+
 @register_pass(namespace="common")
 class fuse_conv_batchnorm(AbstractGraphPass):
     """
@@ -372,25 +395,20 @@ class fuse_conv_batchnorm(AbstractGraphPass):
 
         # get type of the conv layer
         is_deconv = conv_op.op_type == "conv_transpose"
-        # The deconv weight transpose axes is determined by the dimension of convolution.
-        # Conv1d should be [1, 0, 2], Conv2d should be [1, 0, 2, 3], Conv3d should be [1, 0, 2, 3, 4]
         if not 3 <= len(conv_weight.shape) <= 5:
             raise AssertionError(
                 f"Only supports Conv1/2/3d, which means weight's dimension should"
                 f"between 3 and 5, but got weight with {len(conv_weight.shape)} "
                 f"dimensions. "
             )
-        deconv_weight_transpose_axes = [1, 0] + [axis for axis in range(2, len(conv_weight.shape))]
 
         # D_in denotes the spatial dimensions for conv kernel weight
         # for conv_transpose, conv_weight has shape [Cin, Cout / groups, *D_in]
         # for conv, conv_weight has shape [Cout, Cin / groups, *D_in]
         if is_deconv:
             Cout = conv_weight.shape[1] * groups
-            Cin = conv_weight.shape[0]
         else:
             Cout = conv_weight.shape[0]
-            Cin = conv_weight.shape[1] * groups
 
         # get the type of the conv weight
         conv_weight_type = conv_weight.dtype
@@ -410,42 +428,12 @@ class fuse_conv_batchnorm(AbstractGraphPass):
         origin_weight_shape = conv_weight.shape
         origin_bias_shape = conv_bias.shape
 
-        # update the weight for conv layer
-        new_conv_weight = []
-        new_conv_bias = []
-
-        if is_deconv:
-            conv_weight = np.transpose(conv_weight, deconv_weight_transpose_axes)
-            conv_weight = np.reshape(
-                conv_weight, [Cout, Cin // groups] + list(conv_weight.shape[2:])
-            )
-
-        for i in range(Cout):
-            # get batch norm parameters for each channel
-            _gamma = gamma[i]
-            _beta = beta[i]
-            _mean = mean[i]
-            _variance = variance[i]
-            _scale = _gamma / np.sqrt(_variance + epsilon)
-
-            # get conv weight and bias for each channel
-            _conv_weight = conv_weight[i]
-            _conv_bias = conv_bias[i]
-
-            # update the conv weight and bias
-            _conv_weight = _conv_weight * _scale
-            _conv_bias = _scale * (_conv_bias - _mean) + _beta
-            new_conv_weight.append(_conv_weight)
-            new_conv_bias.append(_conv_bias)
-
-        new_conv_weight = np.array(new_conv_weight).astype(conv_weight_type)
-        new_conv_bias = np.array(new_conv_bias).astype(conv_weight_type)
-
-        if is_deconv:
-            new_conv_weight = np.reshape(
-                new_conv_weight, [Cout // groups, Cin] + list(new_conv_weight.shape[2:])
-            )
-            new_conv_weight = np.transpose(new_conv_weight, deconv_weight_transpose_axes)
+        # update the weight and bias for conv layer
+        scale = gamma / np.sqrt(variance + epsilon)
+        new_conv_weight = _scale_conv_weight_per_output_channel(
+            conv_weight, scale, groups, is_deconv
+        ).astype(conv_weight_type)
+        new_conv_bias = (scale * (conv_bias - mean) + beta).astype(conv_weight_type)
 
         # make sure the updated weight and bias have the same shape as the original ones
         if new_conv_weight.shape != origin_weight_shape:
@@ -899,17 +887,14 @@ class fuse_conv_scale(AbstractGraphPass):
 
         # get type of the conv layer
         is_deconv = conv_op.op_type == "conv_transpose"
-        is_conv_1d = len(conv_weight.shape) == 3
 
         # D_in denotes the spatial dimensions for conv kernel weight
         # for conv_transpose, conv_weight has shape [Cin, Cout / groups, *D_in]
         # for conv, conv_weight has shape [Cout, Cin / groups, *D_in]
         if is_deconv:
             Cout = conv_weight.shape[1] * groups
-            Cin = conv_weight.shape[0]
         else:
             Cout = conv_weight.shape[0]
-            Cin = conv_weight.shape[1] * groups
 
         # for the vector scale case, check if the shape is broacastable
         if not is_scalar:
@@ -950,25 +935,9 @@ class fuse_conv_scale(AbstractGraphPass):
         else:
             scale = np.reshape(scale, (Cout))
             new_conv_bias = np.array(conv_bias * scale).astype(conv_weight_type)
-            new_conv_weight = []
-            if is_deconv:
-                conv_weight = np.transpose(conv_weight, [1, 0, 2] if is_conv_1d else [1, 0, 2, 3])
-                conv_weight = np.reshape(
-                    conv_weight, [Cout, Cin // groups] + list(conv_weight.shape[2:])
-                )
-
-            for i in range(Cout):
-                _conv_weight = conv_weight[i] * scale[i]
-                new_conv_weight.append(_conv_weight)
-            new_conv_weight = np.array(new_conv_weight).astype(conv_weight_type)
-
-            if is_deconv:
-                new_conv_weight = np.reshape(
-                    new_conv_weight, [Cout // groups, Cin] + list(new_conv_weight.shape[2:])
-                )
-                new_conv_weight = np.transpose(
-                    new_conv_weight, [1, 0, 2] if is_conv_1d else [1, 0, 2, 3]
-                )
+            new_conv_weight = _scale_conv_weight_per_output_channel(
+                conv_weight, scale, groups, is_deconv
+            ).astype(conv_weight_type)
 
         # make sure the updated weight and bias have the same shape as the original ones
         assert (
