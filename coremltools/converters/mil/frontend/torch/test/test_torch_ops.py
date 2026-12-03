@@ -9462,6 +9462,33 @@ class TestZeros(TorchBaseTest):
             minimum_deployment_target=target,
         )
 
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend",
+        itertools.product(compute_units, backends, frontends),
+    )
+    def test_zeros_like_dynamic_non_finite_input(self, compute_unit, backend, frontend):
+        # zeros_like must give 0 where x is inf or nan, so it cannot be lowered as x - x.
+        class Model(nn.Module):
+            def forward(self, x):
+                return torch.zeros_like(x) + 1.0
+
+        input_data = torch.tensor([float("inf"), float("-inf"), float("nan"), 2.0])
+        converter_input_type = [ct.TensorType(shape=ct.Shape([ct.RangeDim(1, 1_000)]))]
+        torch_export_dynamic_shapes = {"x": {0: torch.export.Dim(name="batch", max=1000)}}
+
+        mlmodel = self.run_compare_torch(
+            input_data,
+            Model().eval(),
+            input_as_shape=False,
+            frontend=frontend,
+            backend=backend,
+            compute_unit=compute_unit,
+            converter_input_type=converter_input_type,
+            torch_export_dynamic_shapes=torch_export_dynamic_shapes,
+        )
+        prog = mlmodel[1]._mil_program
+        assert len(prog.find_ops(op_type="sub")) == 0
+
 
 class TestTopk(TorchBaseTest):
     @pytest.mark.parametrize(
