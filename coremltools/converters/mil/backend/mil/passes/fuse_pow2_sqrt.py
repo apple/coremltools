@@ -44,8 +44,12 @@ def _match_pattern(op):
 
 
 def _try_to_transform(op1, op2, block):
-    # replace the pow2(x) --> sqrt(x) with identity(x)
-    x = mb.identity(x=op1.x, name= op2.outputs[0].name, before_op=op1)
+    if op1.op_type == "pow":
+        # sqrt(pow(x, 2)) == |x|, so the pair can only be replaced by abs(x).
+        x = mb.abs(x=op1.x, name=op2.outputs[0].name, before_op=op1)
+    else:
+        # pow(sqrt(x), 2) == x wherever sqrt(x) is defined (x >= 0).
+        x = mb.identity(x=op1.x, name=op2.outputs[0].name, before_op=op1)
 
     # update the graph
     op2.enclosing_block.replace_uses_of_var_after_op(
@@ -81,12 +85,18 @@ def _fuse_pow2_sqrt(block):
 @register_pass(namespace="mil_backend")
 class fuse_pow2_sqrt(AbstractGraphPass):
     """
-    Fold pow(x, 2) --> sqrt(x) into identity(x)
+    Fold pow(x, 2) --> sqrt(x) into abs(x), and sqrt(x) --> pow(x, 2) into identity(x).
 
     Given:
         %1 = pow(x=%0, y=2)
         %2 = sqrt(x=%1)
         ...
+
+    Result:
+        %3 = abs(%0)
+        ...
+
+    Given:
         %1 = sqrt(x=%0)
         %2 = pow(x=%1, y=2)
         ...
