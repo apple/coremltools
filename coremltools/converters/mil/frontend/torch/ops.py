@@ -6591,8 +6591,8 @@ def slice(context, node):
 
     if start == 0 and end is None and step == 1:
         # Handling x[:], just pass through the tensor.
-        x_identity = mb.identity(x=x, name=node.name)
-        context.add(x_identity)
+        result = x if types.is_complex(x.dtype) else mb.identity(x=x, name=node.name)
+        context.add(result, torch_name=node.name)
         return
 
     begin_array = [0] * len(x.shape)
@@ -6629,8 +6629,8 @@ def slice(context, node):
         stride_array[dim] = step
         kwargs["stride"] = stride_array
 
-    res = mb.slice_by_index(**kwargs)
-    context.add(res)
+    slice_op = mb.complex_slice_by_index if types.is_complex(x.dtype) else mb.slice_by_index
+    context.add(slice_op(**kwargs))
 
 
 @register_torch_op(torch_alias=["split_with_sizes", "split_with_sizes_copy"])
