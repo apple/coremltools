@@ -26,6 +26,7 @@ optimize_activation
 
 .. automodule:: coremltools.converters.mil.mil.passes.defs.optimize_activation
 
+    .. autoclass:: decompose_gelu_tanh_approximation
     .. autoclass:: fuse_gelu_exact
     .. autoclass:: fuse_gelu_tanh_approximation
     .. autoclass:: fuse_leaky_relu

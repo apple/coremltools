@@ -304,6 +304,57 @@ class TestChildOrdering:
         )
 
 
+class TestDecomposeGeluTanhApproximation:
+    pass_name = "common::decompose_gelu_tanh_approximation"
+
+    @pytest.mark.parametrize(
+        "dtype, mode",
+        [
+            (types.fp32, "TANH_APPROXIMATION"),
+            (types.fp16, "EXACT"),
+            (types.fp16, "SIGMOID_APPROXIMATION"),
+        ],
+    )
+    def test_other_gelu_variants(self, dtype, mode):
+        @mb.program(input_specs=[mb.TensorSpec(shape=(3,), dtype=dtype)])
+        def prog(x):
+            return mb.gelu(x=x, mode=mode)
+
+        apply_pass_and_basic_check(prog, self.pass_name)
+        assert get_op_types_in_program(prog) == ["gelu"]
+
+    def test_opt_in_conversion(self):
+        values = np.array([-8, -2, -0.5, -0.25, 0, 0.25, 0.5, 2, 8], dtype=np.float16)
+
+        @mb.program(
+            input_specs=[mb.TensorSpec(shape=values.shape, dtype=types.fp16)],
+            opset_version=ct.target.iOS16,
+        )
+        def prog(x):
+            return mb.gelu(x=x, mode="TANH_APPROXIMATION", name="activation")
+
+        pipeline = ct.PassPipeline.DEFAULT
+        assert self.pass_name not in pipeline.passes
+        pipeline.append_pass(self.pass_name)
+        model = ct.convert(
+            prog,
+            convert_to="mlprogram",
+            minimum_deployment_target=ct.target.iOS16,
+            pass_pipeline=pipeline,
+            compute_units=ct.ComputeUnit.CPU_ONLY,
+        )
+        ops = get_op_types_in_program(model._mil_program)
+        assert "gelu" not in ops
+        assert "tanh" in ops
+        if _IS_MACOS and _macos_version() >= (13, 0):
+            x = values.astype(np.float64)
+            reference = 0.5 * x * (1 + np.tanh(np.sqrt(2 / np.pi) * (x + 0.044715 * x**3)))
+            prediction = model.predict({"x": values})["activation"]
+            np.testing.assert_allclose(prediction, reference, atol=4e-3, rtol=1e-3)
+            near_zero = np.abs(x) <= 0.5
+            np.testing.assert_allclose(prediction[near_zero], reference[near_zero], atol=5e-4)
+
+
 class TestGeluFusion:
     def test_gelu_tanh_approximation1(self):
         """
