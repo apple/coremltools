@@ -8531,6 +8531,21 @@ class TestSlice(TorchBaseTest):
             (9,), model, frontend=frontend, backend=backend, compute_unit=compute_unit
         )
 
+    @pytest.mark.parametrize("backend", backends)
+    def test_complex_slice(self, backend):
+        class ComplexSliceModel(torch.nn.Module):
+            def forward(self, x):
+                z = torch.complex(x, -x)
+                sliced = z[:, 1:-1:2]
+                return torch.stack((sliced.real, sliced.imag))
+
+        self.run_compare_torch(
+            (2, 8),
+            ComplexSliceModel(),
+            backend=backend,
+            converter_input_type=[ct.TensorType(shape=(2, RangeDim(4, 12)))],
+        )
+
     @pytest.mark.skipif(_python_version() < (3, 6), reason="requires python 3.6")
     @pytest.mark.parametrize(
         "compute_unit, backend, frontend",

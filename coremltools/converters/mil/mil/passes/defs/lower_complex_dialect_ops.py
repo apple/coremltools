@@ -582,6 +582,14 @@ def _lower_complex_stft(op: Operation):
     return _wrap_complex_output(op.outputs[0], real, imag)
 
 
+@LowerComplex.register_lower_func(op_type="complex_slice_by_index")
+def _lower_complex_slice_by_index(op: Operation):
+    indices = {key: value for key, value in op.inputs.items() if key != "x"}
+    real = mb.slice_by_index(x=op.x.real, **indices)
+    imag = mb.slice_by_index(x=op.x.imag, **indices)
+    return _wrap_complex_output(op.outputs[0], real, imag)
+
+
 @LowerComplex.register_lower_func(op_type="complex_shape")
 def _lower_complex_shape(op: Operation):
     return mb.shape(x=op.data.real)

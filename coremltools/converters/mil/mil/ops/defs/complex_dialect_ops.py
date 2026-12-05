@@ -35,6 +35,7 @@ import numpy as np
 
 from coremltools.converters.mil.mil import operation, types
 from coremltools.converters.mil.mil.input_type import DefaultInputs, InputSpec, TensorInputType
+from coremltools.converters.mil.mil.ops.defs.iOS15 import slice_by_index
 from coremltools.converters.mil.mil.ops.registry import SSAOpRegistry
 from coremltools.converters.mil.mil.types.symbolic import any_symbolic, is_symbolic
 from coremltools.converters.mil.mil.types.type_mapping import (
@@ -696,6 +697,14 @@ class complex_irfftn(operation.Operation):
         for shape, dim in zip(shapes, dims):
             output_shape[dim] = shape
         return types.tensor(output_type, tuple(output_shape))
+
+
+@register_op(namespace="complex")
+class complex_slice_by_index(slice_by_index):
+    """Slice a complex tensor with the same indexing rules as slice_by_index."""
+
+    input_spec = slice_by_index.input_spec + InputSpec(x=TensorInputType(type_domain="T"))
+    type_domains = {"T": (types.complex64,)}
 
 
 @register_op(namespace="complex")
