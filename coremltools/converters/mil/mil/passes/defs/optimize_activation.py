@@ -9,7 +9,7 @@ from coremltools.converters.mil.experimental.passes.generic_pass_infrastructure 
     fuse_all_blocks,
 )
 from coremltools.converters.mil.mil import Builder as mb
-from coremltools.converters.mil.mil import get_new_symbol
+from coremltools.converters.mil.mil import get_new_symbol, types
 from coremltools.converters.mil.mil.passes.graph_pass import AbstractGraphPass
 from coremltools.converters.mil.mil.passes.helper import (
     _check_child_op_type,
@@ -170,6 +170,45 @@ class fuse_gelu_exact(AbstractGraphPass):
                 if self._try_to_transform(op, block):
                     fusion_occurred = True
         return fusion_occurred
+
+
+@register_pass(namespace="common")
+class decompose_gelu_tanh_approximation(AbstractGraphPass):
+    """
+    Expand FP16 tanh-approximate GELU into elementwise operations. This is an
+    opt-in workaround for precision loss observed with native GELU on the
+    Neural Engine. Rounding in the negative tail can be larger on the CPU,
+    so compare predictions on the intended compute device.
+
+    Append this pass after precision conversion and GELU fusion:
+
+    .. code-block:: python
+
+        pipeline = ct.PassPipeline.DEFAULT
+        pipeline.append_pass("common::decompose_gelu_tanh_approximation")
+        model = ct.convert(source_model, pass_pipeline=pipeline)
+    """
+
+    def apply(self, prog):
+        for op in prog.find_ops(op_type="gelu"):
+            x = op.x
+            if x.dtype != types.fp16 or op.mode.val != "TANH_APPROXIMATION":
+                continue
+
+            block = op.enclosing_block
+            with block, mb.set_before_op(op):
+                # Using multiplies for x^3 also keeps GELU fusion from matching this graph.
+                cube = mb.mul(x=mb.mul(x=x, y=x), y=x)
+                inner = mb.add(x=x, y=mb.mul(x=cube, y=np.float16(0.044715)))
+                tanh = mb.tanh(x=mb.mul(x=inner, y=np.float16(np.sqrt(2 / np.pi))))
+                half_x = mb.mul(x=x, y=np.float16(0.5))
+                result = mb.mul(
+                    x=half_x, y=mb.add(x=tanh, y=np.float16(1)), name=op.outputs[0].name
+                )
+                block.replace_uses_of_var_after_op(
+                    anchor_op=op, old_var=op.outputs[0], new_var=result
+                )
+                block.remove_ops([op])
 
 
 @register_pass(namespace="common")
