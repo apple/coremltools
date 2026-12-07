@@ -110,12 +110,17 @@ def generate_tensor_assignment_ops(graph: InternalTorchIRGraph) -> None:
         return name
 
     def _construct_nodes_to_fuse_inputs(nodes_to_fuse):
+        # Each select / slice contributes 4 inputs: ``[dim, begin_or_index, end, stride]``.
+        # The ``dim`` must be kept, since the select / slice ops do not necessarily cover the
+        # dimensions in order. For instance, ``x[..., 1] = 0`` is traced into a single
+        # ``select(x, dim=3, index=1)`` for a rank 4 ``x``, and ``x[1:5][1:3] = 0`` slices
+        # dimension 0 twice.
         inputs = []
         for node in nodes_to_fuse:
             if node.kind == "select":
-                inputs += [node.inputs[2], None, None]
+                inputs += [node.inputs[1], node.inputs[2], None, None]
             if node.kind == "slice":
-                inputs += [node.inputs[2], node.inputs[3], node.inputs[4]]
+                inputs += [node.inputs[1], node.inputs[2], node.inputs[3], node.inputs[4]]
         return inputs
 
     tensor_to_node_sequence_mapping = {}

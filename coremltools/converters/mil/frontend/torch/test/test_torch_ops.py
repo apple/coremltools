@@ -10659,6 +10659,59 @@ class TestTensorAssign(TorchBaseTest):
             assert "slice_update" in get_op_types_in_program(prog)
 
     @pytest.mark.parametrize(
+        "compute_unit, backend, minimum_deployment_target, case",
+        itertools.product(
+            compute_units,
+            backends,
+            [None, ct.target.iOS18],
+            [
+                "ellipsis_select",
+                "ellipsis_slice",
+                "ellipsis_iadd",
+                "index_ellipsis_select",
+                "select_negative_dim",
+                "chained_slice",
+                "chained_slice_select",
+                "chained_slice_with_full_slices",
+            ],
+        ),
+    )
+    def test_tensor_assign_non_sequential_dims(
+        self, compute_unit, backend, minimum_deployment_target, case
+    ):
+        # The traced select / slice ops do not always cover the dimensions one by one:
+        # ``x[..., 1]`` is a single select on the last dim, and ``x[1:5][1:3]`` slices dim 0 twice.
+        class TensorAssignModel(torch.nn.Module):
+            def forward(self, x):
+                y = x * 1.0
+                if case == "ellipsis_select":
+                    y[..., 1] = 0.0
+                elif case == "ellipsis_slice":
+                    y[..., 1:3] = -1.0
+                elif case == "ellipsis_iadd":
+                    y[..., -1] += 3.0
+                elif case == "index_ellipsis_select":
+                    y[1, ..., 2] = x[0, ..., 3]
+                elif case == "select_negative_dim":
+                    y.select(-2, 1).fill_(5.0)
+                elif case == "chained_slice":
+                    y[1:4][1:3] = 0.0
+                elif case == "chained_slice_select":
+                    y[1:4][-1] = 7.0
+                elif case == "chained_slice_with_full_slices":
+                    y[:, 1:4][:, 1] = 9.0
+                return y
+
+        shape = (4, 3, 4, 5)
+        self.run_compare_torch(
+            shape,
+            TensorAssignModel(),
+            backend=backend,
+            compute_unit=compute_unit,
+            minimum_deployment_target=minimum_deployment_target,
+        )
+
+    @pytest.mark.parametrize(
         "compute_unit, backend, dynamic, mixed_rank, minimum_deployment_target",
         itertools.product(
             compute_units, backends, [True, False], [True, False], [None, ct.target.iOS18]
