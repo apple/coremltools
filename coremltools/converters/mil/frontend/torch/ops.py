@@ -5343,44 +5343,111 @@ def _get_slice_params(context, data, inputs):
     begin = [0] * rank
     end = [0] * rank
     stride = [1] * rank
-    begin_mask = [False] * rank
-    end_mask = [False] * rank
+    begin_mask = [True] * rank
+    end_mask = [True] * rank
     squeeze_mask = [False] * rank
 
-    num_of_slice_set = len(inputs) // 3
-
+    # ``inputs`` holds one ``[dim, begin_or_index, end, stride]`` group per select / slice
+    # (see ``generate_tensor_assignment_ops``). ``dim`` is relative to the output of the
+    # previous select / slice, so it is mapped back to an axis of ``data``: every select
+    # removes one axis, and some axes may be skipped (e.g. ``x[..., 1]``) or visited more
+    # than once (e.g. ``x[1:5][1:3]``).
+    num_of_slice_set = len(inputs) // 4
+    remaining_axes = list(range(rank))
+    slice_sets_per_axis = [[] for _ in range(rank)]
     for i in range(num_of_slice_set):
-        if inputs[3 * i + 1] is None:
+        dim_var = context[inputs[4 * i]]
+        if dim_var is None or dim_var.val is None:
+            raise NotImplementedError(
+                "In-place tensor assignment only supports a compile-time constant dim."
+            )
+        dim = int(dim_var.val)
+        if dim < 0:
+            dim += len(remaining_axes)
+        if not 0 <= dim < len(remaining_axes):
+            raise ValueError(
+                f"Invalid dim {dim_var.val} for in-place tensor assignment on a tensor of rank {rank}."
+            )
+        is_select = inputs[4 * i + 2] is None
+        axis = remaining_axes.pop(dim) if is_select else remaining_axes[dim]
+        slice_sets_per_axis[axis].append(inputs[4 * i + 1 : 4 * i + 4])
+
+    for axis, slice_sets in enumerate(slice_sets_per_axis):
+        if len(slice_sets) == 0:
+            continue
+
+        if len(slice_sets) > 1:
+            # The same axis is indexed several times, e.g. ``x[1:5][1:3]`` or ``x[1:5][2]``.
+            # Compose them into a single begin / end / stride (or index) on that axis.
+            axis_size = data.shape[axis]
+            if is_symbolic(axis_size):
+                raise NotImplementedError(
+                    "In-place tensor assignment that indexes the same dimension more than once "
+                    "is only supported for a static dimension size."
+                )
+            indices = builtins.range(axis_size)
+            for index_or_begin, end_name, stride_name in slice_sets:
+                if isinstance(indices, int):
+                    raise ValueError("Cannot index into a dimension that was already selected.")
+                if end_name is None:
+                    idx = context[index_or_begin].val
+                    if idx is None:
+                        raise NotImplementedError(
+                            "In-place tensor assignment that indexes the same dimension more "
+                            "than once only supports compile-time constant indices."
+                        )
+                    indices = indices[int(idx)]
+                else:
+                    vals = []
+                    for name in (index_or_begin, end_name, stride_name):
+                        var = context[name]
+                        if var is not None and var.val is None:
+                            raise NotImplementedError(
+                                "In-place tensor assignment that indexes the same dimension "
+                                "more than once only supports compile-time constant indices."
+                            )
+                        vals.append(None if var is None else int(var.val))
+                    indices = indices[builtins.slice(*vals)]
+
+            if isinstance(indices, int):
+                begin[axis] = indices
+                squeeze_mask[axis] = True
+                begin_mask[axis] = False
+                end_mask[axis] = False
+            else:
+                begin[axis] = indices.start
+                end[axis] = indices.stop
+                stride[axis] = indices.step
+                begin_mask[axis] = False
+                end_mask[axis] = False
+            continue
+
+        index_or_begin, end_name, stride_name = slice_sets[0]
+        if end_name is None:
             # This is pure index select
-            idx = context[inputs[3 * i]]
+            idx = context[index_or_begin]
             if idx.val is not None:
                 idx = idx.val
-            begin[i] = idx
-            squeeze_mask[i] = True
+            begin[axis] = idx
+            squeeze_mask[axis] = True
+            begin_mask[axis] = False
+            end_mask[axis] = False
         else:
             # This is a slice
-            begin_var = context[inputs[3 * i]]
-            end_var = context[inputs[3 * i + 1]]
-            stride_var = context[inputs[3 * i + 2]]
+            begin_var = context[index_or_begin]
+            end_var = context[end_name]
+            stride_var = context[stride_name]
 
-            if begin_var is None:
-                begin_mask[i] = True
-            else:
-                begin[i] = begin_var
+            if begin_var is not None:
+                begin[axis] = begin_var
+                begin_mask[axis] = False
 
-            if end_var is None:
-                end_mask[i] = True
-            else:
-                end[i] = end_var
+            if end_var is not None:
+                end[axis] = end_var
+                end_mask[axis] = False
 
-            if stride_var is None:
-                stride[i] = 1
-            else:
-                stride[i] = stride_var.val
-
-    for i in range(num_of_slice_set, rank):
-        begin_mask[i] = True
-        end_mask[i] = True
+            if stride_var is not None:
+                stride[axis] = stride_var.val
 
     begin = _expand_list_to_rank_1(begin)
     _expand_list_to_rank_1(end)
