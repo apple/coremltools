@@ -9109,6 +9109,59 @@ def trace(context, node):
 
 
 @register_torch_op
+def diff(context, node):
+    def _parse_positional_args(context, node) -> Tuple[Var]:
+        inputs = _get_inputs(context, node, min_expected=1)
+        nargs = len(inputs)
+
+        x = inputs[0]
+        n = inputs[1] if nargs > 1 else 1
+        dim = inputs[2] if nargs > 2 else -1
+        prepend = inputs[3] if nargs > 3 else None
+        append = inputs[4] if nargs > 4 else None
+
+        return x, n, dim, prepend, append
+
+    def _parse_keyword_args(context, node, n, dim, prepend, append) -> Tuple[Var]:
+        n = _get_kwinputs(context, node, "n", default=[n])[0]
+        dim = _get_kwinputs(context, node, "dim", default=[dim])[0]
+        prepend = _get_kwinputs(context, node, "prepend", default=[prepend])[0]
+        append = _get_kwinputs(context, node, "append", default=[append])[0]
+        return n, dim, prepend, append
+
+    x, n, dim, prepend, append = _parse_positional_args(context, node)
+    n, dim, prepend, append = _parse_keyword_args(context, node, n, dim, prepend, append)
+    n = n.val if isinstance(n, Var) else n
+    dim = dim.val if isinstance(dim, Var) else dim
+    if n is None or dim is None:
+        raise ValueError("torch.diff conversion requires constant n and dim")
+
+    rank = x.rank
+    axis = dim % rank
+    parts = [t for t in (prepend, x, append) if t is not None]
+    if len(parts) > 1:
+        x = mb.concat(values=parts, axis=axis)
+
+    # Each step subtracts x[..., :-1, ...] from x[..., 1:, ...] along axis. The slice
+    # bounds are written relative to the ends so dynamic sizes along axis work too.
+    begin_hi = [0] * rank
+    begin_hi[axis] = 1
+    end_lo = [0] * rank
+    end_lo[axis] = -1
+    end_mask_lo = [True] * rank
+    end_mask_lo[axis] = False
+    for _ in range(n):
+        hi = mb.slice_by_index(x=x, begin=begin_hi, end=[0] * rank, end_mask=[True] * rank)
+        lo = mb.slice_by_index(x=x, begin=[0] * rank, end=end_lo, end_mask=end_mask_lo)
+        if is_bool(x.dtype):
+            x = mb.logical_xor(x=hi, y=lo)
+        else:
+            x = mb.sub(x=hi, y=lo)
+
+    context.add(x, node.name)
+
+
+@register_torch_op
 def roll(context, node):
     inputs = _get_inputs(context, node, expected=3)
     x = inputs[0]
