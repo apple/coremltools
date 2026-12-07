@@ -13550,6 +13550,68 @@ class TestTrace(TorchBaseTest):
         )
 
 
+class TestDiff(TorchBaseTest):
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend, n, dim",
+        itertools.product(
+            compute_units,
+            backends,
+            frontends,
+            [0, 1, 2],
+            [-1, 0, 1, 2],
+        ),
+    )
+    def test_diff(self, compute_unit, backend, frontend, n, dim):
+        model = ModuleWrapper(function=torch.diff, kwargs={"n": n, "dim": dim})
+        self.run_compare_torch(
+            (3, 4, 5), model, frontend=frontend, backend=backend, compute_unit=compute_unit
+        )
+
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend, n, use_prepend, use_append",
+        itertools.product(
+            compute_units,
+            backends,
+            frontends,
+            [1, 2],
+            [True, False],
+            [True, False],
+        ),
+    )
+    def test_diff_prepend_append(
+        self, compute_unit, backend, frontend, n, use_prepend, use_append
+    ):
+        class Model(nn.Module):
+            def forward(self, x):
+                prepend = x[:, :1] - 1 if use_prepend else None
+                append = x[:, -2:] * 2 if use_append else None
+                return torch.diff(x, n=n, dim=1, prepend=prepend, append=append)
+
+        self.run_compare_torch(
+            (2, 6), Model(), frontend=frontend, backend=backend, compute_unit=compute_unit
+        )
+
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend",
+        itertools.product(compute_units, backends, frontends),
+    )
+    def test_diff_int_position_ids(self, compute_unit, backend, frontend):
+        # The pattern transformers uses to find packed sequences in position_ids.
+        class Model(nn.Module):
+            def forward(self, position_ids):
+                return torch.diff(position_ids, prepend=position_ids[:, :1] - 1, dim=-1)
+
+        input_data = torch.arange(16, dtype=torch.int32).unsqueeze(0)
+        self.run_compare_torch(
+            input_data,
+            Model(),
+            input_as_shape=False,
+            frontend=frontend,
+            backend=backend,
+            compute_unit=compute_unit,
+        )
+
+
 class TestRoll(TorchBaseTest):
     @pytest.mark.parametrize(
         "compute_unit, backend, shape, shifts",
