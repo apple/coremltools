@@ -3396,8 +3396,9 @@ def rms_norm(context, node):
     eps = inputs[3] if len(inputs) > 3 else None
     axes = list(range(-len(normalized_shape.val), 0))
     # Store epsilon value to ensure ZeroDivisionError doesn't occur
-    # while computing RMSNorm
-    eps_val = eps.val if eps is not None else 1e-5
+    # while computing RMSNorm. Without an eps, PyTorch uses the machine
+    # epsilon of the input type (torch.finfo(x.dtype).eps).
+    eps_val = eps.val if eps is not None else float(np.finfo(np.float32).eps)
 
     # RMS Normalization Formula:
     # RMS(x) = sqrt(E[x^2] + epsilon)

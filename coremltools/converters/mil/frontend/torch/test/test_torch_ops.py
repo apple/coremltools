@@ -13564,6 +13564,29 @@ class TestRMSNorm(TorchBaseTest):
             compute_unit=compute_unit,
         )
 
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend",
+        itertools.product(compute_units, backends, frontends),
+    )
+    def test_rms_norm_default_eps(self, compute_unit, backend, frontend):
+        # Without an eps, PyTorch uses the machine epsilon of the input type.
+        # A one-hot input has the smallest mean square, so it is the most sensitive to eps.
+        x = torch.zeros(2, 64)
+        x[:, 0] = 1.0
+
+        class RMSNormModel(nn.Module):
+            def forward(self, x):
+                return nn.functional.rms_norm(x, (64,))
+
+        self.run_compare_torch(
+            [x],
+            RMSNormModel().eval(),
+            frontend=frontend,
+            backend=backend,
+            compute_unit=compute_unit,
+            input_as_shape=False,
+        )
+
 
 class TestTrace(TorchBaseTest):
     @pytest.mark.parametrize(
