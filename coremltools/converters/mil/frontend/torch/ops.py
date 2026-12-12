@@ -546,19 +546,21 @@ def cosine_similarity(context, node):
     inputs = _get_inputs(context, node, expected=4)
     dim = inputs[-2].val
     eps = inputs[-1].val
-    xy = mb.mul(x=inputs[0], y=inputs[1])
-    sum_xy = mb.reduce_sum(x=xy, axes=[dim])
+    x, y = inputs[:2]
+    # Interpret dim against the broadcast shape. Materialize a broadcast
+    # only when the reduction axis itself needs expansion.
+    axis = dim if dim < 0 else dim - builtins.max(x.rank, y.rank)
+    if -axis > builtins.min(x.rank, y.rank) or x.shape[axis] != y.shape[axis]:
+        x, y = _utils.pymil_broadcast_tensors([x, y])
 
-    xx = mb.mul(x=inputs[0], y=inputs[0])
-    sum_xx = mb.reduce_sum(x=xx, axes=[dim])
-    yy = mb.mul(x=inputs[1], y=inputs[1])
-    sum_yy = mb.reduce_sum(x=yy, axes=[dim])
+    def normalize(z):
+        # Even ordinary embeddings can overflow the product of squared
+        # norms in float16. PyTorch also clamps each norm separately.
+        norm = mb.reduce_l2_norm(x=z, axes=[axis], keep_dims=True)
+        return mb.real_div(x=z, y=mb.maximum(x=norm, y=eps))
 
-    mul_sum_xy = mb.mul(x=sum_xx, y=sum_yy)
-    div_12 = mb.maximum(x=mul_sum_xy, y=eps * eps)
-    div_sqrt = mb.sqrt(x=div_12)
-
-    cs = mb.real_div(x=sum_xy, y=div_sqrt, name=node.name)
+    xy = mb.mul(x=normalize(x), y=normalize(y))
+    cs = mb.reduce_sum(x=xy, axes=[axis], name=node.name)
     context.add(cs)
 
 
