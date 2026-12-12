@@ -429,11 +429,13 @@ class TestNLLLoss(TorchBaseTest):
             ["none", "sum", "mean"],
         ),
     )
+    @pytest.mark.parametrize("masked", [False, True])
     def test_nllloss(
         self,
         compute_unit,
         backend,
         reduction,
+        masked,
     ):
         class NLLLossModel(nn.Module):
             def __init__(self):
@@ -446,6 +448,9 @@ class TestNLLLoss(TorchBaseTest):
 
         x = torch.randn(3, 5)
         target = torch.tensor([1, 0, 4])
+        if masked:
+            x[0, 0] = float("-inf")
+            target[1] = -100
         inputs = (x, target)
 
         model = NLLLossModel()
@@ -460,11 +465,48 @@ class TestNLLLoss(TorchBaseTest):
             compute_unit=compute_unit,
         )
 
-        # verify that the translation function is using one_hot instead of gather
-        prog = res[1]._mil_program
-        ops = get_op_types_in_program(prog)
-        assert "gather" not in ops and "gather_nd" not in ops
-        assert "one_hot" in ops
+        ops = get_op_types_in_program(res[1]._mil_program)
+        assert "gather_along_axis" in ops
+        assert "one_hot" not in ops
+
+    @pytest.mark.parametrize(
+        "compute_unit, backend", itertools.product(compute_units, backends)
+    )
+    def test_mean_large_batch(self, compute_unit, backend):
+        # The sum of valid losses overflows FP16, but their mean is 80.
+        x = torch.zeros(2048, 2)
+        x[:, 0] = -80
+        target = torch.zeros(2048, dtype=torch.long)
+        target[1024:] = -100
+        model = nn.NLLLoss(reduction="mean")
+        self.run_compare_torch(
+            (x, target),
+            model,
+            model(x, target),
+            input_as_shape=False,
+            backend=backend,
+            compute_unit=compute_unit,
+        )
+
+    @pytest.mark.parametrize(
+        "compute_unit, backend", itertools.product(compute_units, backends)
+    )
+    def test_mean_sparse_targets(self, compute_unit, backend):
+        x = torch.tensor([[-0.002, -6.215608]]).repeat(131072, 1)
+        target = torch.full((131072,), -100, dtype=torch.long)
+        target[-1] = 0
+        model = nn.NLLLoss(reduction="mean")
+        result = self.run_compare_torch(
+            (x, target),
+            model,
+            model(x, target),
+            input_as_shape=False,
+            backend=backend,
+            compute_unit=compute_unit,
+        )
+        if result[3] is not None:
+            prediction = next(iter(result[3].values()))
+            np.testing.assert_allclose(prediction, [0.002], atol=1e-6, rtol=1e-3)
 
 
 class TestArgSort(TorchBaseTest):

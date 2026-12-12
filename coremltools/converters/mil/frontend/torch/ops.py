@@ -6485,35 +6485,43 @@ def nll_loss(context, node):
     reduction_mapping = {0: "none", 1: "mean", 2: "sum"}
     reduction = reduction_mapping[reduction.val]
 
-    # compute the weights loss
-    batch_size = x.shape[0]
-    class_num = x.shape[1]
-
-    # only support weight and ignore_index both None
     if weight is not None:
         raise NotImplementedError("Only unity weight is supported for NLLLoss.")
     if ignore_index.val != -100:
         raise NotImplementedError("ignore index not supported for NLLLoss.")
 
-    x = mb.cast(x=x, dtype="fp32")
-    x = mb.mul(x=x, y=-1.)
-
+    # Gather only the selected class. Multiplying a dense one-hot label
+    # by a masked log probability would otherwise evaluate 0 * -inf.
     target = mb.cast(x=target, dtype="int32")
-    labels = mb.one_hot(indices=target, one_hot_vector_size=class_num)
-    labels = mb.cast(x=labels, dtype="fp32")
-    loss = mb.mul(x=x, y=labels)
-    loss = mb.reduce_sum(x=loss, axes=[1])
+    ignored = mb.equal(x=target, y=ignore_index)
+    safe_target = mb.select(cond=ignored, a=0, b=target)
+    class_axis = 0 if x.rank == 1 else 1
+    indices = mb.expand_dims(x=safe_target, axes=[class_axis])
+    values = mb.gather_along_axis(x=x, indices=indices, axis=class_axis)
+    values = mb.squeeze(x=values, axes=[class_axis])
+    values = mb.cast(x=values, dtype="fp32")
+    loss = mb.select(cond=ignored, a=0.0, b=mb.mul(x=values, y=-1.0))
 
-    # reduction type
     if reduction == "none":
         out = mb.identity(x=loss, name=node.name)
     elif reduction == "sum":
-        out = mb.reduce_sum(x=loss, axes=[0], keep_dims=False, name=node.name)
-    elif reduction == "mean":
-        out = mb.real_div(x=loss, y=np.float32(batch_size))
-        out = mb.reduce_sum(x=out, axes=[0], keep_dims=False, name=node.name)
+        out = mb.reduce_sum(x=loss, name=node.name)
     else:
-        raise NotImplementedError("Unsupported reduction type for NLLLoss.")
+        # Average only the valid losses. FP16 can overflow when summing
+        # many rows and underflow when first averaging over all rows.
+        valid = mb.cast(x=mb.logical_not(x=ignored), dtype="fp32")
+        flat_valid = mb.reshape(x=valid, shape=[-1])
+        flat_loss = mb.reshape(x=loss, shape=[-1])
+
+        # Select a single NaN sentinel if every target is ignored. This
+        # avoids asking the backend for the mean of an empty tensor.
+        empty = mb.equal(x=mb.reduce_max(x=flat_valid, keep_dims=True), y=0.0)
+        flag = mb.cast(x=empty, dtype="fp32")
+        mask = mb.concat(values=[flat_valid, flag], axis=0)
+        sentinel = np.array([np.nan], dtype=np.float32)
+        padded = mb.concat(values=[flat_loss, sentinel], axis=0)
+        selected = mb.gather(x=padded, indices=mb.non_zero(x=mask), axis=0)
+        out = mb.reduce_mean(x=selected, name=node.name)
 
     context.add(out)
 
