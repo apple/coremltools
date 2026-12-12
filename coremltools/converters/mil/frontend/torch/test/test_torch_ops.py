@@ -589,9 +589,6 @@ class TestMv(TorchBaseTest):
         )
 
 
-@pytest.mark.skip(
-    reason="rdar://100332029 ([PyTorch] cos_similarity unittest is failing stochastically)"
-)
 class TestCosineSimilarity(TorchBaseTest):
     @pytest.mark.parametrize(
         "compute_unit, backend, dim, eps, shape",
@@ -623,6 +620,24 @@ class TestCosineSimilarity(TorchBaseTest):
             input_as_shape=False,
             backend=backend,
             compute_unit=compute_unit,
+        )
+
+    @pytest.mark.parametrize("backend", backends)
+    @pytest.mark.parametrize(
+        "x, y, eps",
+        [
+            (torch.ones(2, 384), torch.ones(2, 384), 1e-8),
+            (torch.tensor([[0.01, 0.0]]), torch.tensor([[10.0, 0.0]]), 0.1),
+            (torch.ones(2, 1), torch.ones(2, 4), 1e-8),
+            (torch.ones(2, 4), torch.ones(4), 1e-8),
+        ],
+    )
+    def test_embedding_scores(self, backend, x, y, eps):
+        TorchBaseTest.run_compare_torch(
+            [x, y],
+            nn.CosineSimilarity(dim=1, eps=eps),
+            input_as_shape=False,
+            backend=backend,
         )
 
 
