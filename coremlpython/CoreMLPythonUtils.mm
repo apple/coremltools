@@ -21,13 +21,14 @@ using namespace CoreML::Python;
 bool Utils::isCompiledModelPath(const std::string& path) {
     const std::string fileExtension = ".mlmodelc";
 
-    size_t start = path.length() - fileExtension.length();
-    if (path.back() == '/') {
-        start--;
+    size_t length = path.length();
+    if (length > 0 && path.back() == '/') {
+        length--;
     }
-    const std::string match = path.substr(start, fileExtension.length());
-
-    return (match == fileExtension);
+    if (length < fileExtension.length()) {
+        return false;
+    }
+    return path.compare(length - fileExtension.length(), fileExtension.length(), fileExtension) == 0;
 }
 
 NSURL * Utils::stringToNSURL(const std::string& str) {
