@@ -8369,7 +8369,7 @@ def var(context, node):
         # `unbiased` is the bool special case of `correction`: a true/false flag
         # maps to a divisor of N-1 / N, i.e. correction 1 / 0. A missing value
         # defaults to torch's unbiased estimator (correction 1).
-        correction = 1 if correction is None else int(correction)
+        correction = 1 if correction is None else float(correction)
 
         if isinstance(keepdim, Var):
             keepdim = keepdim.val
@@ -8495,7 +8495,7 @@ def std(context, node):
         # `unbiased` is the bool special case of `correction`: a true/false flag
         # maps to a divisor of N-1 / N, i.e. correction 1 / 0. A missing value
         # defaults to torch's unbiased estimator (correction 1).
-        correction = 1 if correction is None else int(correction)
+        correction = 1 if correction is None else float(correction)
 
         if isinstance(keepdim, Var):
             keepdim = keepdim.val
