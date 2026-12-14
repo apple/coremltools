@@ -8927,7 +8927,7 @@ class TestVarStd(TorchBaseTest):
             backends,
             frontends,
             ["var", "std"],
-            [0, 1, 2],
+            [0, 0.5, 1, 2],
             [[0, 2], [1], [2]],
             [True, False],
         ),
