@@ -79,8 +79,16 @@ class merge_consecutive_paddings(AbstractGraphPass):
                 return False
         else:
             # if the padding is not constant, then we can't merge if both pads affected the same
-            # side of the image
+            # side of the image, or if merging would exceed 2 padded dimensions (Core ML MLProgram
+            # only supports >2 padded dimensions for constant mode).
             if any(i != 0 and j != 0 for (i, j) in zip(first_pad, child_pad)):
+                return False
+            nonzero_dims = sum(
+                1
+                for d in range(len(final_pad) // 2)
+                if final_pad[2 * d] != 0 or final_pad[2 * d + 1] != 0
+            )
+            if nonzero_dims > 2:
                 return False
 
         return self._replace_ops(block, padding_op, child_padding_op, final_pad)
