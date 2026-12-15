@@ -8366,6 +8366,9 @@ def var(context, node):
 
         if isinstance(correction, Var):
             correction = correction.val
+        # A missing correction defaults to PyTorch's unbiased estimator (Bessel's correction = 1).
+        if correction is None:
+            correction = 1
         # `unbiased` is the bool special case of `correction`: a true/false flag
         # maps to a divisor of N-1 / N, i.e. correction 1 / 0. A missing value
         # defaults to torch's unbiased estimator (correction 1).
@@ -8413,6 +8416,9 @@ def var_correction(context, node):
 
         if isinstance(correction, Var):
             correction = correction.val
+        # A missing correction defaults to PyTorch's unbiased estimator (Bessel's correction = 1).
+        if correction is None:
+            correction = 1
 
         if isinstance(keepdim, Var):
             keepdim = keepdim.val
@@ -8492,6 +8498,9 @@ def std(context, node):
 
         if isinstance(correction, Var):
             correction = correction.val
+        # A missing correction defaults to PyTorch's unbiased estimator (Bessel's correction = 1).
+        if correction is None:
+            correction = 1
         # `unbiased` is the bool special case of `correction`: a true/false flag
         # maps to a divisor of N-1 / N, i.e. correction 1 / 0. A missing value
         # defaults to torch's unbiased estimator (correction 1).
@@ -8540,6 +8549,9 @@ def std_correction(context, node):
 
         if isinstance(correction, Var):
             correction = correction.val
+        # A missing correction defaults to PyTorch's unbiased estimator (Bessel's correction = 1).
+        if correction is None:
+            correction = 1
 
         if isinstance(keepdim, Var):
             keepdim = keepdim.val
