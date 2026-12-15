@@ -81,3 +81,10 @@ def test_numpy_input_owner_is_released_with_gil(tmp_path):
         f"stdout:\n{result.stdout}\n"
         f"stderr:\n{result.stderr}"
     )
+
+
+@pytest.mark.parametrize("path", ["", "abc", "a/", "abcdefgh/"])
+def test_compiled_model_with_short_path(path):
+    # Paths shorter than ".mlmodelc" must give the normal "does not exist" error.
+    with pytest.raises(RuntimeError, match="does not exist"):
+        ct.models.CompiledMLModel(path)
