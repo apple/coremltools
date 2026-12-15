@@ -292,14 +292,15 @@ def mil_convert_to_proto(
 
     frontend_converter = frontend_converter_type()
     prog = frontend_converter(model, **kwargs)
-    PassPipelineManager.apply_pipeline(prog, frontend_pipeline)
+    debug = kwargs.get("debug", False)
+    PassPipelineManager.apply_pipeline(prog, frontend_pipeline, debug=debug)
 
-    PassPipelineManager.apply_pipeline(prog, main_pipeline)
+    PassPipelineManager.apply_pipeline(prog, main_pipeline, debug=debug)
 
     if convert_to == 'milinternal':
         return None, prog
 
-    PassPipelineManager.apply_pipeline(prog, backend_pipeline)
+    PassPipelineManager.apply_pipeline(prog, backend_pipeline, debug=debug)
 
     prog._check_early_error_out_for_invalid_program()
 

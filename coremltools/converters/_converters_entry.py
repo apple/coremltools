@@ -439,6 +439,8 @@ def convert(
         * For Torch conversion, it will print the list of supported and
           unsupported ops found in the model if conversion fails due to an unsupported op.
         * For Tensorflow conversion, it will cause to display extra logging and visualizations.
+        * For all conversions, it prints the name of each pass that changes the MIL graph.
+          Comparing the graph after each pass can slow down conversion.
 
     pass_pipeline : PassPipeline
         Manage graph passes. You can control which graph passes to run and the order of the

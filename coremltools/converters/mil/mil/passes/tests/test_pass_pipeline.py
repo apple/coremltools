@@ -6,6 +6,7 @@
 import numpy as np
 import pytest
 
+import coremltools as ct
 from coremltools.converters.mil.mil import Builder as mb
 from coremltools.converters.mil.mil.passes.pass_pipeline import PassPipeline, PassPipelineManager
 from coremltools.converters.mil.testing_utils import assert_model_is_valid, get_op_types_in_program
@@ -14,6 +15,32 @@ np.random.seed(1984)
 
 
 class TestPassPipeline:
+    @pytest.mark.parametrize("debug", [False, True])
+    def test_debug_changed_passes(self, capsys, debug):
+        @mb.program(input_specs=[mb.TensorSpec(shape=(2, 3))])
+        def prog(x):
+            mb.const(val=1.0)  # Unused constants are invisible in the printed program.
+            return mb.add(x=mb.relu(x=mb.relu(x=x)), y=1.0)
+
+        # Only the first invocation of merge_consecutive_relus changes this graph.
+        pipeline = PassPipeline(
+            [
+                "common::noop_elimination",
+                "common::dead_code_elimination",
+                "common::merge_consecutive_relus",
+                "common::merge_consecutive_relus",
+            ],
+            pipeline_name="test",
+        )
+        converted = ct.convert(prog, convert_to="milinternal", pass_pipeline=pipeline, debug=debug)
+
+        assert get_op_types_in_program(converted) == ["relu", "add"]
+        expected = [
+            "common::dead_code_elimination changed the MIL graph (test pipeline)",
+            "common::merge_consecutive_relus changed the MIL graph (test pipeline)",
+        ]
+        assert capsys.readouterr().out.splitlines() == (expected if debug else [])
+
     def test_add_pass(self):
         @mb.program(input_specs=[mb.TensorSpec(shape=(2, 3))])
         def prog(x):

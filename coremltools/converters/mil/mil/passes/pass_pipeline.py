@@ -462,10 +462,16 @@ class PassPipeline:
         pipeline.set_options("compression::prune_weights", {"config": config})
         return pipeline
 
+
+def _graph_snapshot(prog: Program):
+    # The MIL text omits const ops. Track them separately without copying their tensors.
+    return str(prog), prog.find_ops(op_type="const")
+
+
 class PassPipelineManager:
     @staticmethod
     @_profile
-    def apply_pipeline(prog: Program, pass_pipeline: PassPipeline):
+    def apply_pipeline(prog: Program, pass_pipeline: PassPipeline, debug: bool = False):
         """Apply a pass pipeline to a program, which modifies the program in-place."""
         if pass_pipeline is None:
             raise ValueError("The pass_pipeline cannot be None.")
@@ -474,6 +480,8 @@ class PassPipelineManager:
         prog.validate()
 
         logger.debug(f"Program before {pass_pipeline} pipeline:\n{prog}")
+        if debug:
+            previous_graph = _graph_snapshot(prog)
         for pass_name in tqdm(
             pass_pipeline.passes,
             desc=f"Running MIL {pass_pipeline} pipeline",
@@ -505,4 +513,9 @@ class PassPipelineManager:
             # After dead code elimination, we should check if the program misses any essential scope info
             check_essential_scope = pass_name == "common::dead_code_elimination"
             prog.validate(check_essential_scope=check_essential_scope)
+            if debug:
+                current_graph = _graph_snapshot(prog)
+                if current_graph != previous_graph:
+                    tqdm.write(f"{pass_name} changed the MIL graph ({pass_pipeline} pipeline)")
+                previous_graph = current_graph
         logger.debug(f"Program after {pass_pipeline} pipeline:\n{prog}")
