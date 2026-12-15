@@ -2741,15 +2741,39 @@ def pad(context, node):
     mode, value = _parse_keyword_args(context, node, mode, value)
     pad, mode, value = _translate_torch_args(pad, mode, value)
 
+    def _emit_pad(tensor: Var, pad_vals, pad_mode: str, const_val, op_name: str) -> Var:
+        if pad_mode in ("reflect", "replicate") and isinstance(pad_vals, list):
+            nonzero_dims = [
+                d
+                for d in range(len(pad_vals) // 2)
+                if pad_vals[2 * d] != 0 or pad_vals[2 * d + 1] != 0
+            ]
+            if len(nonzero_dims) > 2:
+                # Core ML MLProgram restricts non-constant `pad` to at most 2 padded dimensions
+                # per op; reflect/replicate along independent axes commutes, so chain <=2-dim ops.
+                cur = tensor
+                chunks = [nonzero_dims[i : i + 2] for i in range(0, len(nonzero_dims), 2)]
+                for idx, dims_chunk in enumerate(chunks):
+                    chunk_pad = [0] * len(pad_vals)
+                    for d in dims_chunk:
+                        chunk_pad[2 * d] = pad_vals[2 * d]
+                        chunk_pad[2 * d + 1] = pad_vals[2 * d + 1]
+                    kwargs = {"name": op_name} if idx == len(chunks) - 1 else {}
+                    cur = mb.pad(
+                        x=cur, pad=chunk_pad, mode=pad_mode, constant_val=const_val, **kwargs
+                    )
+                return cur
+        return mb.pad(x=tensor, pad=pad_vals, mode=pad_mode, constant_val=const_val, name=op_name)
+
     if types.is_complex(x.dtype):
         real, imag = (
-            mb.pad(x=x, pad=pad, mode=mode, constant_val=value, name=node.name)
-            for x in (mb.complex_real(data=x), mb.complex_imag(data=x))
+            _emit_pad(part, pad, mode, value, node.name)
+            for part in (mb.complex_real(data=x), mb.complex_imag(data=x))
         )
         res = mb.complex(real_data=real, imag_data=imag, name=node.name)
     else:
         x, value = promote_input_dtypes([x, value])
-        res = mb.pad(x=x, pad=pad, mode=mode, constant_val=value, name=node.name)
+        res = _emit_pad(x, pad, mode, value, node.name)
     context.add(res)
 
 
