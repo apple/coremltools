@@ -13569,7 +13569,7 @@ class TestRMSNorm(TorchBaseTest):
         itertools.product(compute_units, backends, frontends),
     )
     def test_rms_norm_default_eps(self, compute_unit, backend, frontend):
-        # Without an eps, PyTorch uses the machine epsilon of the input type.
+        # Without an eps, PyTorch's result matches the float32 machine epsilon.
         # A one-hot input has the smallest mean square, so it is the most sensitive to eps.
         x = torch.zeros(2, 64)
         x[:, 0] = 1.0
