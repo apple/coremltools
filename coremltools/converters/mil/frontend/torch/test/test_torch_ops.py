@@ -1748,6 +1748,24 @@ class TestInstanceNorm(TorchBaseTest):
             compute_unit=compute_unit,
         )
 
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend, num_features",
+        itertools.product(compute_units, backends, frontends, [5, 1]),
+    )
+    def test_instancenorm_3d(self, compute_unit, backend, frontend, num_features):
+        model = nn.InstanceNorm3d(num_features)
+        _, mlmodel, _, _, _, _ = self.run_compare_torch(
+            (1, num_features, 4, 3, 2),
+            model,
+            frontend=frontend,
+            backend=backend,
+            compute_unit=compute_unit,
+        )
+        # The GPU (MPS) reduction kernels crash on reductions over axis 4
+        for op in mlmodel._mil_program.functions["main"].operations:
+            if op.op_type.startswith("reduce"):
+                assert op.x.rank <= 4
+
 
 class TestGroupNorm(TorchBaseTest):
     @pytest.mark.parametrize(
