@@ -2973,11 +2973,27 @@ def batch_norm(context, node):
         x = _input
 
         if training or (running_mean is None) or (running_var is None):
-            axes = [axis for axis in range(x.rank) if axis != 1]
-            mean = mb.reduce_mean(x=x, axes=axes, keep_dims=True)
-            num = mb.sub(x=x, y=mean)
-            square = mb.mul(x=num, y=num)
+            x_reduce = x
+            if x.rank == 5:
+                # The GPU (MPS) reduction kernels only support axes 0 to 3,
+                # so fold the last two spatial dims before reducing.
+                if any_symbolic(x.shape[:3]):
+                    x_shape = mb.shape(x=x)
+                    new_shape = mb.concat(
+                        values=[mb.slice_by_size(x=x_shape, begin=[0], size=[3]), [-1]], axis=0
+                    )
+                else:
+                    new_shape = list(x.shape[:3]) + [-1]
+                x_reduce = mb.reshape(x=x, shape=new_shape)
+            axes = [axis for axis in range(x_reduce.rank) if axis != 1]
+            mean = mb.reduce_mean(x=x_reduce, axes=axes, keep_dims=True)
+            centered = mb.sub(x=x_reduce, y=mean)
+            square = mb.mul(x=centered, y=centered)
             variance = mb.reduce_mean(x=square, axes=axes, keep_dims=True)
+            if x.rank == 5:
+                mean = mb.expand_dims(x=mean, axes=[-1])
+                variance = mb.expand_dims(x=variance, axes=[-1])
+            num = mb.sub(x=x, y=mean)
             shape = mb.shape(x=variance)
         else:
             shape = [1] * x.rank
