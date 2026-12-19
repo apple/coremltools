@@ -1840,30 +1840,87 @@ def prelu(context, node):
     context.add(res)
 
 
-@register_torch_op
+@register_torch_op(torch_alias=["linspace.tensor_tensor", "linspace.scalar_tensor"])
 def linspace(context, node):
     inputs = _get_inputs(context, node, min_expected=3)
 
     start = inputs[0]
     end = inputs[1]
     nums = inputs[2]
-    start = mb.cast(x=start, dtype="fp32")
-    end = mb.cast(x=end, dtype="fp32")
+    dtype = inputs[3] if len(inputs) > 3 else None
+    dtype = _get_kwinputs(context, node, "dtype", default=[dtype])[0]
+    dtype = dtype.val.item() if isinstance(dtype, Var) else dtype
 
-    if start.can_be_folded_to_const() and end.can_be_folded_to_const() and nums.can_be_folded_to_const():
-        start_val = start.val
-        end_val = end.val
+    torch_dtype = None
+    dtype_str = None
+    if dtype is not None:
+        torch_dtype = NUM_TO_TORCH_DTYPE.get(dtype)
+        supported_dtypes = (
+            torch.int32,
+            torch.int64,
+            torch.float16,
+            torch.float32,
+            torch.float64,
+        )
+        if torch_dtype not in supported_dtypes:
+            dtype_name = str(torch_dtype if torch_dtype is not None else dtype).removeprefix(
+                "torch."
+            )
+            raise NotImplementedError(
+                f"torch.linspace with dtype {dtype_name} is not supported"
+            )
+        torch_dtype = dtype_to_32bit(torch_dtype)
+        dtype_str = NUM_TO_DTYPE_STRING[dtype]
+    else:
+        start = mb.cast(x=start, dtype="fp32")
+        end = mb.cast(x=end, dtype="fp32")
+
+    if (
+        start.can_be_folded_to_const()
+        and end.can_be_folded_to_const()
+        and nums.can_be_folded_to_const()
+    ):
         nums_val = nums.val
         if nums_val < MAX_SIZE_CONSTANT_FOLDING:
-            res = mb.const(val=np.linspace(start_val, end_val, nums_val), name=node.name)
+            if dtype is None:
+                start_val = start.val
+                end_val = end.val
+                res = mb.const(val=np.linspace(start_val, end_val, nums_val), name=node.name)
+            else:
+                value = torch.linspace(start.val, end.val, nums_val, dtype=torch_dtype).numpy()
+                res = mb.const(val=value, name=node.name)
             context.add(res)
             return
 
     if nums.val is None:
         msg = "Dynamic steps input for torch.linspace is not supported. Please use torch.arange instead"
         raise NotImplementedError(msg)
+
     else:
-        if nums.val == 1:
+        if dtype is not None:
+            start = mb.cast(
+                x=_cast_to(start, dtype_str, node.name + "_start"), dtype="fp32"
+            )
+            end = mb.cast(
+                x=_cast_to(end, dtype_str, node.name + "_end"), dtype="fp32"
+            )
+            if nums.val == 1:
+                res = mb.expand_dims(x=start, axes=[0])
+            else:
+                step = mb.real_div(x=mb.sub(x=end, y=start), y=float(nums.val - 1))
+                halfway = nums.val // 2
+                first_indices = mb.range_1d(start=0.0, end=float(halfway), step=1.0)
+                second_indices = mb.range_1d(
+                    start=float(nums.val - halfway - 1), end=-1.0, step=-1.0
+                )
+                first_half = mb.add(x=mb.mul(x=first_indices, y=step), y=start)
+                second_half = mb.sub(x=end, y=mb.mul(x=second_indices, y=step))
+                res = mb.concat(values=[first_half, second_half], axis=0)
+
+            # Integer outputs use floating-point interpolation. Default ML Program fp16 compute
+            # precision may differ from PyTorch; use FLOAT32 compute precision for matching values.
+            res = _cast_to(res, dtype_str, node.name)
+        elif nums.val == 1:
             res = mb.expand_dims(x=start, axes=[0], name=node.name)
         else:
             # step = (end - start) / (nums - 1)

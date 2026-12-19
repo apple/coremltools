@@ -6116,7 +6116,101 @@ class TestAtLeastND(TorchBaseTest):
             input_shape, model, compute_unit=compute_unit, backend=backend, frontend=frontend
         )
 
+
 class TestLinspace(TorchBaseTest):
+    @pytest.mark.parametrize(
+        "dtype, dynamic", itertools.product([torch.int64, torch.float64], [False, True])
+    )
+    def test_linspace_64bit_dtype_mapping(self, dtype, dynamic):
+        start, end, steps = -100.0, 37.0, 13
+
+        class Model(nn.Module):
+            def forward(self, x):
+                if dynamic:
+                    return torch.linspace(x[0], x[1], steps, dtype=dtype)
+                return torch.linspace(start, end, steps, dtype=dtype)
+
+        input_data = [torch.tensor([start, end])]
+        expected = Model()(*input_data).numpy()
+        _, _, _, predictions, _, _ = self.run_compare_torch(
+            input_data,
+            Model(),
+            backend=("mlprogram", "fp32"),
+            input_as_shape=False,
+        )
+        prediction = next(iter(predictions.values()))
+        expected_dtype = np.int32 if dtype == torch.int64 else np.float32
+        assert prediction.dtype == expected_dtype
+        if dtype == torch.int64:
+            np.testing.assert_array_equal(prediction, expected.astype(np.int32))
+        else:
+            np.testing.assert_allclose(prediction, expected, rtol=1e-5, atol=1e-4)
+
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend, dtype, steps, dynamic",
+        itertools.product(
+            compute_units,
+            backends,
+            frontends,
+            [torch.int32, torch.float16, torch.float32],
+            [1, 2, 13],
+            [False, True],
+        ),
+    )
+    def test_linspace_dtype(self, compute_unit, backend, frontend, dtype, steps, dynamic):
+        if backend[0] == "neuralnetwork" and dtype == torch.float16:
+            pytest.skip("The neuralnetwork backend does not preserve fp16 output semantics")
+        start, end = (-100.0, 37.0) if dynamic else (-1.5, 5.5)
+
+        class Model(nn.Module):
+            def forward(self, x):
+                if dynamic:
+                    return torch.linspace(x[0], x[1], steps, dtype=dtype)
+                return torch.linspace(start, end, steps, dtype=dtype)
+
+        input_data = [torch.tensor([start, end])]
+        test_backend = (
+            ("mlprogram", "fp32") if dtype == torch.int32 and backend[0] == "mlprogram" else backend
+        )
+        _, _, _, predictions, _, _ = self.run_compare_torch(
+            input_data,
+            Model(),
+            backend=test_backend,
+            compute_unit=compute_unit,
+            frontend=frontend,
+            input_as_shape=False,
+        )
+        if dtype == torch.int32 and predictions is not None:
+            np.testing.assert_array_equal(
+                next(iter(predictions.values())), Model()(*input_data).numpy()
+            )
+
+    def test_linspace_scalar_tensor(self):
+        class Model(nn.Module):
+            def forward(self, x):
+                return torch.linspace(0.0, x[1], 5, dtype=torch.int32)
+
+        self.run_compare_torch(
+            [torch.tensor([0.0, 4.0])],
+            Model(),
+            backend=("mlprogram", "fp32"),
+            frontend=TorchFrontend.TORCHEXPORT,
+            input_as_shape=False,
+        )
+
+    def test_linspace_unsupported_dtype(self):
+        class Model(nn.Module):
+            def forward(self, x):
+                return torch.linspace(x[0], x[1], 5, dtype=torch.int16)
+
+        with pytest.raises(NotImplementedError, match="torch.linspace with dtype int16"):
+            self.run_compare_torch(
+                [torch.tensor([0.0, 4.0])],
+                Model(),
+                backend=("mlprogram", "fp16"),
+                input_as_shape=False,
+            )
+
     @pytest.mark.parametrize(
         "compute_unit, backend, start_end, steps",
         itertools.product(
