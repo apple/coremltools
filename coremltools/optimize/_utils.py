@@ -899,15 +899,16 @@ def _combine_lists_with_common_elements(data: List[List[str]]) -> List[List[str]
 
     merged = []
     for item in data:
-        item_set = set(item)
-        not_exsit = True
-        for result in merged:
-            if result & item_set:
-                result.update(item_set)
-                not_exsit = False
-                break
-        if not_exsit:
-            merged.append(item_set)
+        # A concat can join multiple previously disjoint groups.
+        matches = [i for i, group in enumerate(merged) if not group.isdisjoint(item)]
+        if not matches:
+            merged.append(set(item))
+            continue
+
+        group = merged[matches[0]]
+        group.update(item)
+        for i in reversed(matches[1:]):
+            group.update(merged.pop(i))
     return merged
 
 
