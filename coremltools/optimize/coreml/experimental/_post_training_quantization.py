@@ -12,6 +12,7 @@ from tqdm import tqdm
 
 import coremltools as ct
 from coremltools.models._deprecation import deprecated as _deprecated
+from coremltools.optimize import _utils as optimize_utils
 from coremltools.optimize.coreml import OptimizationConfig as _OptimizationConfig
 from coremltools.optimize.coreml import _post_training_quantization
 
@@ -112,87 +113,6 @@ def _update_tensor_range(
         activation_stats_dict[tensor_name] = {"rmin": tensor_min, "rmax": tensor_max}
 
 
-def _combine_lists_with_common_elements(data: List[List[str]]) -> List[List[str]]:
-    """
-    Parameters
-    ----------
-    data: list[list[]]
-        data is a list of lists with strings.
-
-    Returns
-    -------
-    merged: combined lists with common elements.
-
-    Example
-    -------
-    input: [["conv0", "conv1", "conv2"], ["conv0", "conv3"], ["relu0"]]
-    output: [["conv0", "conv1", "conv2", "conv3"], ["relu0"]]
-    """
-
-    merged = []
-    for item in data:
-        item_set = set(item)
-        not_exsit = True
-        for result in merged:
-            if result & item_set:
-                result.update(item_set)
-                not_exsit = False
-                break
-        if not_exsit:
-            merged.append(item_set)
-    return merged
-
-
-def _adjust_concat_surrounding_activation_stats(
-    concat_op_info_list: List[List[str]], activation_stats_dict: Dict[str, Dict[str, float]]
-) -> None:
-    """
-    Adjust the activation calibration stats of inputs/outputs to the same concat ops to maximize hardware efficiency.
-    Tensor values of inputs/outputs to the same concat op should share same range (same min/max), so the quantized
-    concat could be surrounded by quantize/dequantize pairs with same scale and zero point values.
-
-    Example
-    -------
-    - concat 1 -
-    inputs:  "input_1", "input_2", "input_3"
-    output:  "output_1"
-
-    - concat 2 -
-    inputs:  "input_1", "input_4"
-    output:  "output_2"
-
-    Input/output tensors range of concat 1 should be identical.
-    Input/output tensors range of concat 2 should be identical.
-    "input_1" is in both, which means activation calibration stats of all 6 tensors above should be identical.
-    """
-
-    if concat_op_info_list is None:
-        return
-
-    # Merge tensor names which should have identical values, to the same list.
-    concat_list_adjusted = _combine_lists_with_common_elements(concat_op_info_list)
-
-    for concat_group in concat_list_adjusted:
-        group_rmin_list, group_rmax_list = [], []
-
-        for tensor_name in concat_group:
-            # Some tensor_name may not have rmin/rmax if the calibration failed before.
-            if tensor_name in activation_stats_dict:
-                group_rmin_list.append(activation_stats_dict[tensor_name]["rmin"])
-                group_rmax_list.append(activation_stats_dict[tensor_name]["rmax"])
-
-        if len(group_rmin_list) == 0:
-            raise ValueError(
-                "None of the calibration run succeeded. Please check logs about calibrating sample failures."
-            )
-        group_rmin, group_rmax = min(group_rmin_list), max(group_rmax_list)
-
-        for tensor_name in concat_group:
-            if tensor_name in activation_stats_dict:
-                activation_stats_dict[tensor_name]["rmin"] = group_rmin
-                activation_stats_dict[tensor_name]["rmax"] = group_rmax
-
-
 def _get_activation_calibration_stats(
     fpmodel: "ct.models.MLModel",
     sample_data: List[Dict[str, np.ndarray]],
@@ -258,7 +178,7 @@ def _get_activation_calibration_stats(
         )
 
     # Handle a special case - concat ops.
-    _adjust_concat_surrounding_activation_stats(
+    optimize_utils._adjust_concat_surrounding_activation_stats(
         debugger._get_concat_op_info(), activation_stats_dict
     )
 

@@ -36,6 +36,27 @@ class TestUpdateTensorRange:
         assert stats["my_tensor"]["rmax"] == 15.0
 
 
+class TestAdjustConcatSurroundingActivationStats:
+    @pytest.mark.parametrize(
+        "groups",
+        itertools.permutations([["a", "b", "left"], ["c", "d", "right"], ["left", "right", "out"]]),
+    )
+    def test_connected_concats_share_range(self, groups):
+        names = ["a", "b", "left", "c", "d", "right", "out"]
+        stats = {name: {"rmin": 0.0, "rmax": 1.0} for name in names}
+        stats["a"]["rmin"] = -5.0
+        stats["d"]["rmax"] = 9.0
+        stats["other"] = {"rmin": -10.0, "rmax": 12.0}
+
+        optimize_utils._adjust_concat_surrounding_activation_stats(
+            list(groups) + [["other", "missing"]], stats
+        )
+
+        for name in names:
+            assert stats[name] == {"rmin": -5.0, "rmax": 9.0}
+        assert stats["other"] == {"rmin": -10.0, "rmax": 12.0}
+
+
 class TestComputeQuantizationParams:
     @pytest.mark.parametrize(
         "quant_mode, rank, block_size",
