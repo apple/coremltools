@@ -348,12 +348,20 @@ def lut_to_dense(
         output_shape = list(indices.shape)
         output_shape[-1] *= vector_size
 
-    flattened_indices = indices.astype(np.uint8).flatten()
-    repeated_lut = repeat_data_as(lut, indices.shape).reshape(
-        len(flattened_indices), palette_num, vector_size
-    )
-
-    output = repeated_lut[np.arange(repeated_lut.shape[0]), flattened_indices.astype(np.int32)]
+    if (palette_num > 0 and vector_size > 1 and lut.ndim == indices.ndim + 2
+            and all(block_count > 0 and size > 0 and size % block_count == 0
+                    for size, block_count in zip(indices.shape, lut.shape[:-2]))):
+        # Map each element to its LUT block without materializing a palette per element.
+        block_indices = tuple(
+            positions // (size // block_count) for positions, size, block_count in zip(
+                np.indices(indices.shape, sparse=True), indices.shape, lut.shape[:-2]))
+        output = lut[block_indices + (indices.astype(np.uint8, copy=False), )]
+    else:
+        # Retain existing validation and behavior for unusual shapes.
+        flattened_indices = indices.astype(np.uint8).flatten()
+        repeated_lut = repeat_data_as(lut, indices.shape).reshape(
+            len(flattened_indices), palette_num, vector_size)
+        output = repeated_lut[np.arange(repeated_lut.shape[0]), flattened_indices.astype(np.int32)]
     output = output.reshape(output_shape)
     if vector_size > 1:
         output = np.swapaxes(output, -1, vector_axis)
