@@ -509,6 +509,7 @@ class MLModel:
 
         self.compute_unit = compute_units
         self.function_name = function_name
+        self._skip_model_load = skip_model_load
         if optimization_hints is not None:
             self.optimization_hints = optimization_hints.copy()
         else:
@@ -790,14 +791,18 @@ class MLModel:
             _save_spec(self._spec, save_path)
 
 
-    def get_compiled_model_path(self):
+    def get_compiled_model_path(self) -> _Optional[str]:
         """
-        Returns the path for the underlying compiled ML Model.
+        Returns the path for the underlying compiled ML Model, or ``None`` if the model
+        was initialized with ``skip_model_load=True``.
 
         **Important**: This path is available only for the lifetime of this Python object. If you want
         the compiled model to persist, you need to make a copy.
 
         """
+        if self._skip_model_load:
+            return None
+
         if self.__proxy__ is None:
             raise Exception("This model was not loaded or compiled with the Core ML Framework.")
 
