@@ -67,6 +67,13 @@ class MLModelTest(unittest.TestCase):
         model = MLModel(filename)
         self.assertIsNotNone(model)
 
+    def test_compiled_model_path_when_load_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = os.path.join(directory, "model.mlmodel")
+            save_spec(self.spec, filename)
+            model = MLModel(filename, skip_model_load=True)
+            self.assertIsNone(model.get_compiled_model_path())
+
     def test_model_save_no_extension(self):
         model = MLModel(self.spec)
         self.assertIsNotNone(model)
