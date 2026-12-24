@@ -61,8 +61,8 @@ def _remove_vacuous_cond_block(block):
             block.remove_ops([op])  # rely on DCE to remove extra cond inputs
             num_changes += 1
 
-        # Pattern 2: both than and else branch contains exactly 1 identity op
-        if len(then_ops) == 1 and len(then_ops) == 1:
+        # Pattern 2: both then and else branch contains exactly 1 identity op
+        if len(then_ops) == 1 and len(else_ops) == 1:
             if then_ops[0].op_type != "identity" or else_ops[0].op_type != "identity":
                 continue
             if then_ops[0].x != else_ops[0].x:
