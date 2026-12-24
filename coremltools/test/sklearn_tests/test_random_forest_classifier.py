@@ -149,6 +149,34 @@ class RandomForestMultiClassClassifierScikitTest(unittest.TestCase):
         self.assertIsNotNone(tr)
         self.assertEqual(len(tr.nodes), self.scikit_model_node_count)
 
+    def test_class_probabilities(self):
+        # Evaluate the converted trees directly, so this also runs where
+        # Core ML prediction is not available.
+        spec = skl_converter.convert(
+            self.scikit_model, self.scikit_data["feature_names"], "target"
+        ).get_spec()
+        tree_ensemble = spec.pipelineClassifier.pipeline.models[
+            -1
+        ].treeEnsembleClassifier.treeEnsemble
+        nodes = {(n.treeId, n.nodeId): n for n in tree_ensemble.nodes}
+
+        # scikit-learn downcasts data
+        X = self.scikit_data["data"].astype("f").astype("d")[:50]
+        probabilities = np.zeros((len(X), len(self.scikit_model.classes_)))
+        for row, x in enumerate(X):
+            for tree_id in range(len(self.scikit_model.estimators_)):
+                node = nodes[tree_id, 0]
+                while not node.evaluationInfo:
+                    is_true = x[node.branchFeatureIndex] <= node.branchFeatureValue
+                    child_id = node.trueChildNodeId if is_true else node.falseChildNodeId
+                    node = nodes[tree_id, child_id]
+                for info in node.evaluationInfo:
+                    probabilities[row, info.evaluationIndex] += info.evaluationValue
+
+        np.testing.assert_allclose(
+            probabilities, self.scikit_model.predict_proba(X), atol=1e-6
+        )
+
     def test_conversion_bad_inputs(self):
         # Error on converting an untrained model
         with self.assertRaises(Exception):

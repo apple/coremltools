@@ -35,7 +35,9 @@ def _get_value(scikit_value, mode="regressor", scaling=1.0, n_classes=2, tree_in
     else:
         # Decision tree
         if len(scikit_value[0]) != 1:
-            value = scikit_value[0] / scikit_value[0].sum()
+            # Multiplying by the rounded 1 / n_trees instead can break ties between
+            # classes differently than scikit-learn does.
+            value = scikit_value[0] / (scikit_value[0].sum() / scaling)
         # boosted tree
         else:
             value = {tree_index: scikit_value[0] * scaling}
