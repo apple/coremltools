@@ -585,9 +585,9 @@ def select_input_output_channel_axis(op: "Operation") -> Tuple[Optional[int], Op
             # In joint compression constexpr op could be chained together.
             input_channel_axis, output_channel_axis = select_input_output_channel_axis(child_op)
 
-        if output_channel_axis < 0:
+        if output_channel_axis is not None and output_channel_axis < 0:
             output_channel_axis += var.rank
-        if input_channel_axis < 0:
+        if input_channel_axis is not None and input_channel_axis < 0:
             input_channel_axis += var.rank
         output_channel_axis_set.add(output_channel_axis)
         input_channel_axis_set.add(input_channel_axis)

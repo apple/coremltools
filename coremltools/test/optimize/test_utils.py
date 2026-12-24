@@ -4,6 +4,7 @@
 # found in the LICENSE.txt file or at https://opensource.org/licenses/BSD-3-Clause
 
 import itertools
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,6 +12,26 @@ import pytest
 from coremltools.converters.mil.mil import types
 from coremltools.converters.mil.mil.ops.defs.iOS18.compression import constexpr_lut_to_dense
 from coremltools.optimize import _utils as optimize_utils
+
+
+class TestSelectInputOutputChannelAxis:
+    @pytest.mark.parametrize(
+        "consumers, expected",
+        [
+            (["conv", "conv_transpose"], (None, None)),
+            (["conv", "conv"], (1, 0)),
+        ],
+    )
+    def test_shared_constexpr_output(self, consumers, expected):
+        # The dequantized weight is shared by two downstream operations.
+        weight = SimpleNamespace(rank=4, child_ops=[SimpleNamespace(op_type=c) for c in consumers])
+        dequantize = SimpleNamespace(
+            name="dequantize", op_type="constexpr_affine_dequantize", outputs=[weight]
+        )
+        data = SimpleNamespace(rank=4, child_ops=[dequantize])
+        const = SimpleNamespace(name="data", outputs=[data])
+
+        assert optimize_utils.select_input_output_channel_axis(const) == expected
 
 
 class TestUpdateTensorRange:
