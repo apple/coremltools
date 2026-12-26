@@ -104,14 +104,11 @@ def magnitude_ranked_mask(
         _torch.as_tensor(nb_weight_components, dtype=_torch.float32) * (1 - sparsity_fraction)
     ).int()
 
-    # handle special case when sparsity_fraction = 1.0
+    # Fully sparse masks must not depend on whether max + 1 is representable.
     if nb_nonzero == 0:
-        thr = 1.0 + magnitude_map.flatten().max()
-    else:
-        thr = (
-            magnitude_map.flatten().sort()[0].flip(0)[nb_nonzero - 1]
-        )  # produces same mask for 1.0 and 0.0 sparsity
+        return _torch.zeros_like(magnitude_map, dtype=_torch.bool)
 
+    thr = magnitude_map.flatten().sort()[0].flip(0)[nb_nonzero - 1]
     mask = _torch.greater_equal(magnitude_map, thr)
 
     return mask
