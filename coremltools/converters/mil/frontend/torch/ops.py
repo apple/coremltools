@@ -7604,7 +7604,7 @@ def repeat(context, node):
 @register_torch_op(torch_alias=["repeat_interleave.self_tensor", "repeat_interleave.self_int"])
 def repeat_interleave(context, node):
     """
-    For now, we only support scalar repeats + None or 0 dim
+    Support a uniform repeat count along a static dimension or the flattened input.
     """
 
     def _parse_positional_args(context, node) -> Tuple[Var]:
@@ -7681,25 +7681,26 @@ def repeat_interleave(context, node):
             )
         repeats_val = repeats_val0
 
-    is_dim_0 = True
-    # This would operate on the flattened input tensor
     if dim is None:
         x = mb.reshape(x=x, shape=(-1,))
+        dim_val = 0
     else:
         dim_val = dim.val
         assert dim_val is not None, "torch.repeat_interleave uses static dim"
         if dim_val < 0:
             dim_val += x.rank
-        # non-0 dim requires additional pre and post treatment
-        if dim_val != 0:
-            is_dim_0 = False
 
     # quick return: repeat 1 is noop
     if repeats_val == 1:
         context.add(x, torch_name=node.name)
         return
 
-    if is_dim_0:
+    if x.shape[dim_val] == 1:
+        # With one element along this axis, tiling already gives interleaved order.
+        reps = [1] * x.rank
+        reps[dim_val] = repeats_val
+        result = mb.tile(x=x, reps=reps, name=node.name)
+    elif dim_val == 0:
         result = repeat_interleave_dim0(x, repeats_val, node.name)
     else:
         # pre treatment: permute to have dim 0

@@ -410,3 +410,62 @@ class fuse_transpose_matmul(AbstractGraphPass):
             new_var=fused_transpose_matmul,
         )
         op.remove_from_block()
+
+
+@register_pass(namespace="common")
+class remove_redundant_tile_before_matmul(AbstractGraphPass):
+    """
+    Use matmul's batch broadcasting instead of explicitly repeating singleton axes.
+    For example, a single key head can be shared across all query heads in multi-query
+    attention. Materializing those copies can produce incorrect results on ANE (#2931).
+
+    .. code-block::
+
+        # q: [B, H, S, D], k: [B, 1, T, D]
+        matmul(x=q, y=tile(x=k, reps=[1, H, 1, 1]), transpose_y=True)
+        # becomes
+        matmul(x=q, y=k, transpose_y=True)
+    """
+
+    @staticmethod
+    def _untile(var: Var, other: Var) -> Var:
+        tile = var.op
+        if tile is None or tile.op_type != "tile":
+            return var
+        if var.rank < 3 or var.rank != other.rank or not tile.reps.can_be_folded_to_const():
+            return var
+        reps = tile.reps.val
+        # Only batch dimensions broadcast, regardless of the transpose flags.
+        if np.any(reps[-2:] != 1):
+            return var
+        for axis, repeat in enumerate(reps[:-2]):
+            if repeat != 1 and (tile.x.shape[axis] != 1 or other.shape[axis] != repeat):
+                return var
+        return tile.x
+
+    def apply(self, prog: Program) -> None:
+        for f in prog.functions.values():
+            self._apply_block(f)
+
+    @block_context_manager
+    def _apply_block(self, block: Block) -> None:
+        for op in list(block.operations):
+            for b in op.blocks:
+                self._apply_block(b)
+            if op.op_type != "matmul" or op.x.dtype != op.y.dtype:
+                continue
+            x = self._untile(op.x, op.y)
+            # Check against the updated x so we don't remove the same batch axis twice.
+            y = self._untile(op.y, x)
+            if x is op.x and y is op.y:
+                continue
+            result = mb.matmul(
+                x=x,
+                y=y,
+                transpose_x=op.transpose_x,
+                transpose_y=op.transpose_y,
+                name=op.outputs[0].name,
+                before_op=op,
+            )
+            block.replace_uses_of_var_after_op(anchor_op=op, old_var=op.outputs[0], new_var=result)
+            op.remove_from_block()

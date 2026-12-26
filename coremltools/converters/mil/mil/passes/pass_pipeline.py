@@ -92,6 +92,7 @@ _COMMON_PASSES: List[Text] = [
     "common::merge_consecutive_reshapes",
     "common::merge_consecutive_transposes",
     "common::fuse_transpose_matmul",
+    "common::remove_redundant_tile_before_matmul",  # transpose fusion exposes tiled operands
     # "expand_high_rank_reshape_and_transpose" must come after "common::merge_consecutive_transposes"
     "common::expand_high_rank_reshape_and_transpose",
     "common::fuse_stack_split",

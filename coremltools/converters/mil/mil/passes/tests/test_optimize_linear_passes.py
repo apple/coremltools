@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from coremltools.converters.mil.mil import Builder as mb
+from coremltools.converters.mil.mil import get_new_symbol, types
 from coremltools.converters.mil.mil.passes.pass_registry import PASS_REGISTRY
 from coremltools.converters.mil.testing_reqs import backends
 from coremltools.converters.mil.testing_utils import (
@@ -217,6 +218,65 @@ class TestFuseMatmulWeightBias:
 
         if _VALIDATE_MODEL:
             assert_model_is_valid(prog, {"x": (2, 4)})
+
+
+class TestRemoveRedundantTileBeforeMatmul:
+    def test_shared_tile(self):
+        @mb.program(
+            input_specs=[mb.TensorSpec(shape=(2, 4, 3, 5)), mb.TensorSpec(shape=(2, 1, 7, 5))]
+        )
+        def prog(q, k):
+            tiled = mb.tile(x=k, reps=[1, 4, 1, 1])
+            return mb.matmul(x=q, y=tiled, transpose_y=True), tiled
+
+        _, _, block = apply_pass_and_basic_check(prog, "common::remove_redundant_tile_before_matmul")
+        matmul = block.outputs[0].op
+        assert matmul.y is block.inputs["k"]
+        assert matmul.transpose_y.val
+        assert block.outputs[1].op.op_type == "tile"
+
+    def test_both_operands_tiled(self):
+        @mb.program(input_specs=[mb.TensorSpec(shape=(1, 3, 5)), mb.TensorSpec(shape=(1, 5, 7))])
+        def prog(x, y):
+            x = mb.tile(x=x, reps=[4, 1, 1])
+            y = mb.tile(x=y, reps=[4, 1, 1])
+            return mb.matmul(x=x, y=y)
+
+        apply_pass_and_basic_check(prog, "common::remove_redundant_tile_before_matmul")
+        _, _, block = apply_pass_and_basic_check(prog, "common::dead_code_elimination")
+        assert get_op_types_in_program(prog) == ["tile", "matmul"]
+        assert block.outputs[0].shape == (4, 3, 7)
+
+    @pytest.mark.parametrize(
+        "x_shape, y_shape, reps",
+        [
+            ((1, 3, 5), (1, 5, 7), [4, 1, 1]),  # tile defines the output batch
+            ((4, 3, 5), (2, 5, 7), [2, 1, 1]),  # non-singleton batch
+            ((4, 3, 5), (1, 5, 1), [4, 1, 7]),  # matrix dimension
+            ((get_new_symbol(), 3, 5), (1, 5, 7), [4, 1, 1]),  # possibly singleton at runtime
+        ],
+    )
+    def test_required_tile(self, x_shape, y_shape, reps):
+        @mb.program(input_specs=[mb.TensorSpec(shape=x_shape), mb.TensorSpec(shape=y_shape)])
+        def prog(x, y):
+            return mb.matmul(x=x, y=mb.tile(x=y, reps=reps))
+
+        _, _, block = apply_pass_and_basic_check(prog, "common::remove_redundant_tile_before_matmul")
+        assert block.outputs[0].op.y.op.op_type == "tile"
+
+    def test_dynamic_reps(self):
+        @mb.program(
+            input_specs=[
+                mb.TensorSpec(shape=(4, 3, 5)),
+                mb.TensorSpec(shape=(1, 5, 7)),
+                mb.TensorSpec(shape=(3,), dtype=types.int32),
+            ]
+        )
+        def prog(x, y, reps):
+            return mb.matmul(x=x, y=mb.tile(x=y, reps=reps))
+
+        _, _, block = apply_pass_and_basic_check(prog, "common::remove_redundant_tile_before_matmul")
+        assert block.outputs[0].op.y.op.op_type == "tile"
 
 
 class TestFuseTransposeMatmul:
