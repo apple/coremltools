@@ -8737,6 +8737,26 @@ class TestRepeat(TorchBaseTest):
 
 
 class TestRepeatInterleave(TorchBaseTest):
+    @pytest.mark.parametrize("frontend", frontends)
+    @pytest.mark.parametrize("dim", [1, -3])
+    def test_multi_query_attention(self, frontend, dim):
+        # Tiling a single key head can corrupt the other heads on the Neural Engine (#2931).
+        class Attention(nn.Module):
+            def forward(self, q, k, mask):
+                k = k.repeat_interleave(4, dim=dim)
+                return torch.softmax(q @ k.transpose(-1, -2) + mask, dim=-1)
+
+        model = self.run_compare_torch(
+            [(2, 4, 5, 8), (2, 1, 7, 8), (2, 1, 1, 7)],
+            Attention(),
+            frontend=frontend,
+            backend=("mlprogram", "fp16"),
+            minimum_deployment_target=ct.target.iOS18,
+        )[1]
+        # ExecuTorch decomposes repeat_interleave before conversion.
+        if frontend != TorchFrontend.EXECUTORCH:
+            assert "tile" not in get_op_types_in_program(model._mil_program)
+
     @pytest.mark.parametrize(
         "compute_unit, backend, frontend, rank, dim, repeat",
         itertools.product(
