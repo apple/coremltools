@@ -843,6 +843,59 @@ class TestMLModelAsset:
 
         TestMLModelAsset._remove_path(model.package_path)
 
+    @pytest.mark.skipif(
+        ct.utils._macos_version() < (15, 0),
+        reason="MLModelAsset blob mapping requires macOS 15 or later.",
+    )
+    @pytest.mark.parametrize(
+        "compute_unit", [ct.ComputeUnit.CPU_ONLY, ct.ComputeUnit.CPU_AND_GPU, ct.ComputeUnit.ALL]
+    )
+    @pytest.mark.parametrize("slice_first", [True, False])
+    def test_inmemory_slice_and_linear(self, compute_unit, slice_first):
+        # The convolution must be large enough to reproduce the in-memory GPU
+        # execution plan failure (-5) with the slice before the linear op (#2970).
+        rng = np.random.default_rng(0)
+        weight = (rng.standard_normal((512, 512, 1, 1)) * 0.05).astype(np.float32)
+        x_shape = (1, 512, 16, 16)
+        y_shape = (1, 4)
+
+        @mb.program(
+            input_specs=[mb.TensorSpec(shape=x_shape), mb.TensorSpec(shape=y_shape)],
+            opset_version=ct.target.iOS18,
+        )
+        def prog(x, y):
+            x = mb.conv(x=x, weight=weight)
+            x = mb.reduce_mean(x=x, axes=[1, 2, 3], keep_dims=True)
+            x = mb.reshape(x=x, shape=[1, 1])
+            if slice_first:
+                y = mb.slice_by_index(x=y, begin=[0, 0], end=[1, 1])
+            x = mb.linear(x=x, weight=np.ones((8, 1), dtype=np.float32))
+            if not slice_first:
+                y = mb.slice_by_index(x=y, begin=[0, 0], end=[1, 1])
+            return x, y
+
+        model = ct.convert(
+            prog,
+            convert_to="mlprogram",
+            minimum_deployment_target=ct.target.iOS18,
+            compute_units=compute_unit,
+        )
+        inputs = {
+            "x": rng.random(x_shape, dtype=np.float32),
+            "y": rng.random(y_shape, dtype=np.float32),
+        }
+        expected = model.predict(inputs)
+        with open(os.path.join(model.weights_dir, ct.utils._WEIGHTS_FILE_NAME), "rb") as file:
+            asset = ct.models.model.MLModelAsset.from_memory(
+                spec_data=model.get_spec().SerializeToString(),
+                blob_mapping={"weights/weight.bin": file.read()},
+            )
+        compiled = ct.models.CompiledMLModel.from_asset(asset=asset, compute_units=compute_unit)
+        result = compiled.predict(inputs)
+        assert result.keys() == expected.keys()
+        for name, value in expected.items():
+            np.testing.assert_allclose(result[name], value, rtol=1e-3, atol=1e-3)
+
 
 class TestMultipleEnumeratedShapes:
     @staticmethod

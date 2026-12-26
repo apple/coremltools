@@ -5,6 +5,7 @@
 
 
 from coremltools.converters.mil.mil import Builder as mb
+from coremltools.converters.mil.mil import types
 from coremltools.converters.mil.mil.passes.graph_pass import AbstractGraphPass
 from coremltools.converters.mil.mil.passes.helper import block_context_manager
 from coremltools.converters.mil.mil.passes.pass_registry import register_pass
@@ -14,10 +15,9 @@ from coremltools.converters.mil.mil.utils import CacheDoublyLinkedList
 @register_pass(namespace="common")
 class topological_reorder(AbstractGraphPass):
     """
-    Topologically re-orders the list of operations in a program by places each operation closer to its
-    first use, or at the end if it's not consumed by any other operation.
-
-    Currently, This pass re-orders only Transpose and Cast operations.
+    Move casts and transposes closer to their first use, or to the end of the
+    block if no other operation consumes them. Keep independent slices from
+    separating an fp16 linear or matmul from its input.
 
     .. code-block::
 
@@ -69,7 +69,41 @@ class topological_reorder(AbstractGraphPass):
 
     def apply(self, prog):
         for f in prog.functions.values():
+            self._move_projections_before_slices(f)
             self._move_operations_to_the_end_block(f, ["cast", "transpose"])
+
+    @staticmethod
+    def _move_projections_before_slices(block):
+        # Core ML can fail to build an in-memory GPU execution plan if an unrelated
+        # slice separates an fp16 inner product from its input (#2970). Move the
+        # inner product before the first such slice, leaving the slice's users in place.
+        slices = []
+        next_slice_index = {}
+        for op in list(block.operations):
+            for subblock in op.blocks:
+                topological_reorder._move_projections_before_slices(subblock)
+            if op.op_type == "slice_by_index" and op.x.dtype == types.fp16:
+                slices.append(op)
+            next_slice_index[op] = len(slices)
+            if op.op_type not in ("linear", "matmul") or op.x.dtype != types.fp16:
+                continue
+
+            # Only consider slices strictly between the producer and its consumer
+            # in this block. A slice producing x must stay before the projection.
+            index = next_slice_index.get(op.x.op, len(slices))
+            if index == len(slices):
+                continue
+
+            # Keep dynamic matmuls and compressed weights in their original order.
+            params = [v.op for name, v in op.inputs.items() if name != "x"]
+            if any(param is None or param.op_type != "const" for param in params):
+                continue
+            for moved in params + [op]:
+                if next_slice_index.get(moved, 0) <= index:
+                    continue
+                block.operations.remove(moved)
+                block.operations.insert_op_before(moved, before_op=slices[index])
+                next_slice_index[moved] = index
 
     @staticmethod
     @block_context_manager
