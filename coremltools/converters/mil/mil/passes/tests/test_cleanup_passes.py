@@ -2511,6 +2511,48 @@ class TestRemoveSymbolicReshape:
 
 
 class TestTopologicalReorder:
+    @pytest.mark.parametrize("op_type", ["linear", "matmul"])
+    @pytest.mark.parametrize("dtype", [np.float16, np.float32])
+    def test_move_projection_before_independent_slice(self, op_type, dtype):
+        x_type = types.numpy_type_to_builtin_type(dtype)
+
+        @mb.program(
+            input_specs=[mb.TensorSpec(shape=(1, 4), dtype=x_type) for _ in range(2)]
+        )
+        def prog(x, y):
+            x = mb.slice_by_index(x=x, begin=[0, 0], end=[1, 1])
+            y = mb.slice_by_index(x=y, begin=[0, 0], end=[1, 1])
+            y = mb.relu(x=y)
+            weight = np.ones((8, 1), dtype=dtype)
+            if op_type == "linear":
+                x = mb.linear(x=x, weight=weight)
+            else:
+                x = mb.matmul(x=x, y=weight.T)
+            return x, y
+
+        prev_prog, _, block = apply_pass_and_basic_check(prog, "common::topological_reorder")
+        if dtype == np.float16:
+            assert get_op_types_in_program(prog) == [
+                "slice_by_index", op_type, "slice_by_index", "relu"
+            ]
+        else:
+            assert get_op_types_in_program(prog) == get_op_types_in_program(prev_prog)
+        first, second = block.find_ops(op_type="slice_by_index")
+        assert block.outputs[0].op.x is first.outputs[0]
+        assert block.outputs[1].op.x is second.outputs[0]
+
+    def test_keep_slice_feeding_matmul(self):
+        @mb.program(
+            input_specs=[mb.TensorSpec(shape=(2, 2), dtype=types.fp16) for _ in range(2)]
+        )
+        def prog(x, y):
+            x = mb.relu(x=x)
+            y = mb.slice_by_index(x=y, begin=[0, 0], end=[2, 1])
+            return mb.matmul(x=x, y=y)
+
+        apply_pass_and_basic_check(prog, "common::topological_reorder")
+        assert get_op_types_in_program(prog) == ["relu", "slice_by_index", "matmul"]
+
     def test_move_sink_casts_to_the_end(self):
         """
         Input graph:
