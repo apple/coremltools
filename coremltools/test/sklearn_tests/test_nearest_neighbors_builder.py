@@ -7,6 +7,8 @@ import os
 import shutil
 import unittest
 
+import numpy as np
+
 from coremltools._deps import _HAS_SKLEARN
 from coremltools.models import MLModel
 from coremltools.models.nearest_neighbors import \
@@ -15,6 +17,36 @@ from coremltools.models.utils import _is_macos
 
 if _HAS_SKLEARN:
     from sklearn.datasets import load_iris
+
+
+@unittest.skipUnless(_is_macos(), "Prediction requires macOS.")
+class NearestNeighborsPredictionTest(unittest.TestCase):
+    def setUp(self):
+        builder = KNearestNeighborsClassifierBuilder(
+            input_name="x",
+            output_name="label",
+            number_of_dimensions=2,
+            default_class_label=0,
+            number_of_neighbors=1,
+        )
+        builder.add_samples([[0.0, 0.0], [1.0, 1.0]], [7, 9])
+        self.model = MLModel(builder.spec)
+
+    def assert_prediction(self, prediction, label):
+        self.assertEqual(set(prediction), {"label", "labelProbs"})
+        self.assertEqual(prediction["label"], label)
+        self.assertAlmostEqual(prediction["labelProbs"][label], 1.0)
+
+    def test_predict(self):
+        self.assert_prediction(self.model.predict({"x": np.zeros(2, dtype=np.float32)}), 7)
+
+    def test_batch_predict(self):
+        predictions = self.model.predict(
+            [{"x": np.ones(2, dtype=np.float32)}, {"x": np.zeros(2, dtype=np.float32)}]
+        )
+        self.assertEqual(len(predictions), 2)
+        self.assert_prediction(predictions[0], 9)
+        self.assert_prediction(predictions[1], 7)
 
 
 @unittest.skipIf(not _HAS_SKLEARN, "Missing sklearn. Skipping tests.")

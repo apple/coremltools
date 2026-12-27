@@ -36,7 +36,9 @@ namespace CoreML {
             NSArray<NSNumber *>* convertCppArrayToObjC(const std::vector<size_t>& array);
             
             // objc -> python
-            py::dict featuresToDict(id<MLFeatureProvider> features);
+            py::dict featuresToDict(
+                id<MLFeatureProvider> features,
+                NSDictionary<NSString *, MLFeatureDescription *> *outputDescriptions);
             py::object convertValueToPython(MLFeatureValue *value);
             py::object convertArrayValueToPython(MLMultiArray *value);
             py::object convertDictionaryValueToPython(NSDictionary<NSObject *,NSNumber *> * value);

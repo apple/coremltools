@@ -65,11 +65,17 @@ MLDictionaryFeatureProvider * Utils::dictToFeatures(const py::dict& dict, NSErro
     return feautreProvider;
 }
 
-py::dict Utils::featuresToDict(id<MLFeatureProvider> features) {
+py::dict Utils::featuresToDict(
+    id<MLFeatureProvider> features,
+    NSDictionary<NSString *, MLFeatureDescription *> *outputDescriptions) {
     @autoreleasepool {
         py::dict ret;
         NSSet<NSString *> *keys = [features featureNames];
         for (NSString *key in keys) {
+            // The runtime can also return undeclared features, such as k-NN debug sequences.
+            if (outputDescriptions[key] == nil) {
+                continue;
+            }
             MLFeatureValue *value = [features featureValueForName:key];
             py::str pyKey = py::str([key UTF8String]);
             py::object pyValue = convertValueToPython(value);
