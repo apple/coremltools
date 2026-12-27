@@ -9139,7 +9139,8 @@ def diff(context, node):
     rank = x.rank
     axis = dim % rank
     parts = [t for t in (prepend, x, append) if t is not None]
-    if len(parts) > 1:
+    # For a zeroth difference PyTorch returns x without prepending or appending.
+    if n > 0 and len(parts) > 1:
         x = mb.concat(values=parts, axis=axis)
 
     # Each step subtracts x[..., :-1, ...] from x[..., 1:, ...] along axis. The slice

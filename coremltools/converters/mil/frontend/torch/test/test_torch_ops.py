@@ -13573,7 +13573,7 @@ class TestDiff(TorchBaseTest):
             compute_units,
             backends,
             frontends,
-            [1, 2],
+            [0, 1, 2],
             [True, False],
             [True, False],
         ),
