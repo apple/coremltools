@@ -560,7 +560,7 @@ py::dict Model::predict(const py::dict& input, State* state) {
         Utils::handleError(error);
 
         m_lastPredictDurationInNanoSeconds = convertMachTimeToNanoSeconds(predictEndTime - predictStartTime);
-        return Utils::featuresToDict(outFeatures);
+        return Utils::featuresToDict(outFeatures, m_model.modelDescription.outputDescriptionsByName);
     }
 }
 
@@ -663,8 +663,9 @@ py::list Model::batchPredict(const py::list& batch) {
       m_lastPredictDurationInNanoSeconds = convertMachTimeToNanoSeconds(predictEndTime - predictStartTime);
       // Convert predictions to output
       py::list ret;
+      auto outputDescriptions = m_model.modelDescription.outputDescriptionsByName;
       for (int i = 0; i < predictions.array.count; i++) {
-        ret.append(Utils::featuresToDict(predictions.array[i]));
+        ret.append(Utils::featuresToDict(predictions.array[i], outputDescriptions));
       }
       return ret;
   }
