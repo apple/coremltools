@@ -341,3 +341,19 @@ class TestReduction:
             np.testing.assert_allclose(
                 op.value_inference(), scipy.special.logsumexp(x, axis=axis), atol=1e-04, rtol=1e-05
             )
+
+    @pytest.mark.parametrize("dtype", [np.float16, np.float32])
+    @pytest.mark.parametrize("keep_dims", [False, True])
+    def test_reduce_log_sum_exp_infinite_max(self, dtype, keep_dims):
+        x = np.array(
+            [[-np.inf, -np.inf], [np.inf, 1], [-np.inf, 2], [1000, 1000], [np.nan, np.inf]],
+            dtype=dtype,
+        )
+
+        @mb.program(input_specs=[])
+        def prog():
+            return mb.reduce_log_sum_exp(x=x, axes=[-1], keep_dims=keep_dims)
+
+        result = prog.functions["main"].outputs[0].val
+        expected = scipy.special.logsumexp(x, axis=-1, keepdims=keep_dims)
+        np.testing.assert_allclose(result, expected, equal_nan=True)

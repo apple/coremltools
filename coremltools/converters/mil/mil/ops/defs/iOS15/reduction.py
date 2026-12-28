@@ -340,14 +340,17 @@ class reduce_log_sum_exp(ReductionAxes):
     def get_operator(self):
         def operator(a, axis=None, keepdims=False):
             max_values = np.amax(a, axis=axis, keepdims=True)
-            temp = np.exp(a - max_values)
+            # Subtracting an infinite maximum from itself produces NaN.
+            with np.errstate(invalid="ignore"):
+                temp = np.exp(a - max_values)
 
             if not keepdims:
                 max_values = np.squeeze(max_values, axis=axis)
 
             sum = np.sum(temp, axis=axis, keepdims=keepdims)
             result = np.log(sum)
-            return result + max_values
+            # An infinite maximum is already the log-sum-exp of its slice.
+            return np.where(np.isinf(max_values), np.zeros_like(result), result) + max_values
 
         return operator
 
