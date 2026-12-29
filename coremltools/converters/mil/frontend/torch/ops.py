@@ -1626,12 +1626,17 @@ def _convolution(context, node):
                 )
             post_crop = pad.copy()
             pad *= 0
+            strides = kwargs.get("strides", [1] * (pad_len // 2))
             for i in range(0, pad_len):
-                if post_crop[i] >= output_padding[i]:
-                    post_crop[i] -= output_padding[i]
-                else:
-                    pre_pad[i] = output_padding[i] - post_crop[i]
-            kwargs["pad"] = pre_pad
+                if post_crop[i] < output_padding[i]:
+                    # Each element padded onto the input grows the output by `stride`,
+                    # so pad enough of them and crop the surplus.
+                    stride = int(strides[i // 2])
+                    diff = int(output_padding[i] - post_crop[i])
+                    pre_pad[i] = (diff + stride - 1) // stride
+                    post_crop[i] += pre_pad[i] * stride
+                post_crop[i] -= output_padding[i]
+            kwargs["pad"] = pad
             if any(pre_pad):
                 # Constant pad requires pad to be of length 2*input_rank
                 pre_pad = [0] * 2 * (len(x.shape) - 2) + pre_pad
