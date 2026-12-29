@@ -2129,6 +2129,42 @@ def _adjust_pad_for_ceil_mode(input_shape, kernel_size, stride_sizes, pad_sizes)
     return new_pad
 
 
+def _dilated_max_pool(x, kernel, strides, pad, dilation, ceil_mode, name):
+    # MIL max_pool has no dilation. Max is separable, so reduce one axis at
+    # a time using sum(kernel) slices instead of product(kernel) slices.
+    spans = (kernel - 1) * dilation
+    if ceil_mode:
+        # Allow partial windows, but never start one in the right padding.
+        # The last start must be <= input_size + left_pad - 1.
+        pad = pad.copy()
+        pad[1::2] = np.minimum(pad[1::2] + strides - 1, spans)
+
+    if np.any(pad):
+        x = mb.pad(x=x, pad=pad, mode="constant", constant_val=float("-inf"))
+
+    for axis, (size, step, spacing, span) in enumerate(
+        zip(kernel, strides, dilation, spans), start=x.rank - len(kernel)
+    ):
+        stride = [1] * x.rank
+        stride[axis] = step
+        pooled = None
+        for i in range(size):
+            # Trim the unused part of the window from each end. Negative
+            # end indices keep the slice valid for symbolic input sizes.
+            begin = [0] * x.rank
+            end = [0] * x.rank
+            end_mask = [True] * x.rank
+            begin[axis] = i * spacing
+            end[axis] = begin[axis] - span
+            end_mask[axis] = end[axis] == 0
+            sample = mb.slice_by_index(
+                x=x, begin=begin, end=end, stride=stride, end_mask=end_mask
+            )
+            pooled = sample if pooled is None else mb.maximum(x=pooled, y=sample)
+        x = pooled
+    return mb.identity(x=x, name=name)
+
+
 @register_torch_op(
     torch_alias=[
         "max_pool2d",
@@ -2154,26 +2190,27 @@ def max_pool1d(context, node):
     ceil_mode = False if len(inputs) < 6 else inputs[5].val
 
     if np.any(dilation > 1):
-        # See: rdar://60633736 (Implement dilation for mil op max_pool)
-        raise ValueError("@max_pool does not support dilation > 1")
+        pool = _dilated_max_pool(
+            x, kernel_sizes.val, strides.val, pad, dilation, ceil_mode, node.name
+        )
+    else:
+        spatial_rank = len(pad) // 2
+        if spatial_rank > 2 and ceil_mode is True and list(strides.val) != [1] * len(strides.val):
+            # since MIL does not support ceil_mode for 3D pool,
+            # need to adjust padding values if ceil_mode is True
+            # ceil_mode only causes any difference though, if the strides are not 1
+            x_spatial_dimensions = x.shape[-spatial_rank:]
+            pad = _adjust_pad_for_ceil_mode(x_spatial_dimensions, kernel_sizes.val, strides.val, pad)
 
-    spatial_rank = len(pad) // 2
-    if spatial_rank > 2 and ceil_mode is True and list(strides.val) != [1] * len(strides.val):
-        # since MIL does not support ceil_mode for 3D pool,
-        # need to adjust padding values if ceil_mode is True
-        # ceil_mode only causes any difference though, if the strides are not 1
-        x_spatial_dimensions = x.shape[-spatial_rank:]
-        pad = _adjust_pad_for_ceil_mode(x_spatial_dimensions, kernel_sizes.val, strides.val, pad)
-
-    pool = mb.max_pool(
-        x=x,
-        kernel_sizes=kernel_sizes,
-        strides=strides,
-        pad_type=pad_type,
-        pad=pad,
-        name=node.name,
-        ceil_mode=ceil_mode if spatial_rank <= 2 else False,
-    )
+        pool = mb.max_pool(
+            x=x,
+            kernel_sizes=kernel_sizes,
+            strides=strides,
+            pad_type=pad_type,
+            pad=pad,
+            name=node.name,
+            ceil_mode=ceil_mode if spatial_rank <= 2 else False,
+        )
 
     if re.match(r"max_pool[123]d_with_indices", node.kind):
         # TODO(rdar://117038432) ([Executorch] Handle/Bind other outputs of `max_pool2d_with_indices` op during lowering)

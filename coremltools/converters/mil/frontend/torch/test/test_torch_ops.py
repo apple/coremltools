@@ -3908,6 +3908,30 @@ class TestAdaptiveAvgPool(TorchBaseTest):
 
 class TestMaxPool(TorchBaseTest):
     @pytest.mark.parametrize(
+        "compute_unit, backend, frontend", itertools.product(compute_units, backends, frontends)
+    )
+    @pytest.mark.parametrize(
+        "input_shape, model",
+        [
+            ((2, 3, 45), nn.MaxPool1d(10, dilation=3)),
+            ((1, 2, 8, 9), nn.MaxPool2d((2, 3), stride=(2, 3), padding=1, dilation=(1, 2))),
+            ((1, 2, 8, 7), nn.MaxPool2d(2, stride=3, padding=1, dilation=2, ceil_mode=True)),
+            ((1, 1, 5, 6, 7), nn.MaxPool3d(2, stride=2, dilation=(2, 1, 2), ceil_mode=True)),
+        ],
+    )
+    def test_dilated_max_pool(self, compute_unit, backend, frontend, input_shape, model):
+        # All-negative values distinguish implicit -inf padding from zero padding.
+        x = -torch.rand(input_shape, generator=torch.Generator().manual_seed(42)) - 1
+        self.run_compare_torch(
+            x,
+            model,
+            input_as_shape=False,
+            frontend=frontend,
+            backend=backend,
+            compute_unit=compute_unit,
+        )
+
+    @pytest.mark.parametrize(
         "compute_unit, backend, frontend, input_shape, kernel_size, stride, padding, ceil_mode",
         itertools.product(
             compute_units,
