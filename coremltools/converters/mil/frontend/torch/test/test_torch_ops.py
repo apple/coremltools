@@ -14356,6 +14356,174 @@ class TestSTFT(TorchBaseTest):
             rtol=0.0,
         )
 
+    @staticmethod
+    def _run_istft_test(
+        spectrogram_shape,
+        compute_unit,
+        backend,
+        frontend=TorchFrontend.TORCHSCRIPT,
+        **istft_kwargs,
+    ):
+        class ISTFTModel(torch.nn.Module):
+            def forward(self, real, imag):
+                x = torch.istft(torch.complex(real, imag), **istft_kwargs)
+                if istft_kwargs.get("return_complex"):
+                    x = torch.stack([torch.real(x), torch.imag(x)], dim=0)
+                return x
+
+        # Independent real and imaginary parts, which also aren't Hermitian-symmetric.
+        inputs = [torch.rand(spectrogram_shape) * 2 - 1 for _ in range(2)]
+        try:
+            expected = ISTFTModel()(*inputs)
+        except RuntimeError as e:
+            if "window overlap add min" not in str(e):
+                raise
+            pytest.skip("PyTorch rejects windows whose overlap-add is zero")
+
+        results = TorchBaseTest.run_compare_torch(
+            inputs,
+            ISTFTModel(),
+            input_as_shape=False,
+            backend=backend,
+            compute_unit=compute_unit,
+            frontend=frontend,
+        )
+        # run_compare_torch uses an absolute tolerance of 0.5 for fp16, which is as large as the
+        # output of istft, so compare again with a tighter tolerance.
+        (prediction,) = results[3].values()
+        tolerance = 1e-2 if backend[1] == "fp16" else 1e-5
+        np.testing.assert_allclose(
+            prediction, expected.numpy(), rtol=0.0, atol=tolerance * max(1.0, expected.abs().max())
+        )
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize(
+        "compute_unit, backend, channels, n_fft, hop_length, win_length, window, center, normalized, onesided, length, return_complex",
+        itertools.product(
+            compute_units,
+            backends,
+            [None, 3],  # channels
+            [15, 16],  # n_fft
+            [None, 5],  # hop_length
+            [None, 9],  # win_length
+            [None, "hamming_window"],  # window
+            [False, True],  # center
+            [False, True],  # normalized
+            [None, False, True],  # onesided
+            [None, "shorter", "longer"],  # length
+            [False, True],  # return_complex
+        ),
+    )
+    def test_istft(
+        self,
+        compute_unit,
+        backend,
+        channels,
+        n_fft,
+        hop_length,
+        win_length,
+        window,
+        center,
+        normalized,
+        onesided,
+        length,
+        return_complex,
+    ):
+        if return_complex and onesided:
+            pytest.skip("Complex output is not possible for onesided istft")
+
+        num_frames = 6
+        # If onesided is None, then torch infers it from the number of frequency bins.
+        is_onesided = onesided or (onesided is None and not return_complex)
+        spectrogram_shape = (n_fft // 2 + 1 if is_onesided else n_fft, num_frames)
+        if channels is not None:
+            spectrogram_shape = (channels,) + spectrogram_shape
+
+        if window is not None:
+            window = getattr(torch, window)(win_length or n_fft)
+
+        if length is not None:
+            full_length = n_fft + (hop_length or n_fft // 4) * (num_frames - 1)
+            length = full_length // 2 if length == "shorter" else full_length + 3
+
+        self._run_istft_test(
+            spectrogram_shape,
+            compute_unit,
+            backend,
+            n_fft=n_fft,
+            hop_length=hop_length,
+            win_length=win_length,
+            window=window,
+            center=center,
+            normalized=normalized,
+            onesided=onesided,
+            length=length,
+            return_complex=return_complex,
+        )
+
+    @pytest.mark.parametrize(
+        "compute_unit, backend, frontend, istft_kwargs",
+        itertools.product(
+            compute_units,
+            backends,
+            frontends,
+            [
+                {},
+                {"hop_length": 5, "center": False, "normalized": True},
+                {"hop_length": 3, "win_length": 12, "window": torch.hann_window(12), "length": 18},
+                {"onesided": False, "return_complex": True},
+            ],
+        ),
+    )
+    def test_istft_frontends(self, compute_unit, backend, frontend, istft_kwargs):
+        n_bins = 16 if istft_kwargs.get("return_complex") else 9
+        self._run_istft_test(
+            (2, n_bins, 6), compute_unit, backend, frontend, n_fft=16, **istft_kwargs
+        )
+
+    @pytest.mark.parametrize(
+        "compute_unit, precision", itertools.product(compute_units, ["fp16", "fp32"])
+    )
+    def test_stft_istft_round_trip(self, compute_unit, precision):
+        n_fft, hop_length = 2048, 512
+
+        class RoundTripModel(torch.nn.Module):
+            def forward(self, x):
+                window = torch.hann_window(n_fft)
+                spectrogram = torch.stft(
+                    x, n_fft, hop_length, window=window, return_complex=True
+                )
+                return torch.istft(
+                    spectrogram, n_fft, hop_length, window=window, length=x.shape[-1]
+                )
+
+        signal = torch.rand(2, 40 * hop_length + 100) * 2 - 1
+        results = TorchBaseTest.run_compare_torch(
+            signal,
+            RoundTripModel(),
+            input_as_shape=False,
+            backend=("mlprogram", precision),
+            compute_unit=compute_unit,
+            minimum_deployment_target=ct.target.iOS16,
+        )
+        # The round trip restores the original signal.
+        (prediction,) = results[3].values()
+        error = np.sqrt(np.mean((prediction - signal.numpy()) ** 2))
+        assert error < (2e-2 if precision == "fp16" else 1e-5)
+
+    def test_istft_dynamic_num_frames(self):
+        class ISTFTModel(torch.nn.Module):
+            def forward(self, x):
+                return torch.istft(torch.complex(x, x), n_fft=16)
+
+        with pytest.raises(ValueError, match="static number of frequency bins and frames"):
+            TorchBaseTest.run_compare_torch(
+                (9, 6),
+                ISTFTModel(),
+                backend=("mlprogram", "fp16"),
+                converter_input_type=[TensorType(shape=(9, RangeDim(2, 10, default=6)))],
+            )
+
 
 if _HAS_TORCH_AUDIO:
 
@@ -14401,6 +14569,25 @@ if _HAS_TORCH_AUDIO:
                 compute_unit=compute_unit,
                 rtol=1e-4,
                 atol=1e-4,
+            )
+
+        @pytest.mark.parametrize(
+            "compute_unit, backend", itertools.product(compute_units, backends)
+        )
+        def test_inverse_spectrogram(self, compute_unit, backend):
+            class InverseSpectrogramModel(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.inverse_spec = torchaudio.transforms.InverseSpectrogram(n_fft=128)
+
+                def forward(self, real, imag):
+                    return self.inverse_spec(torch.complex(real, imag))
+
+            TorchBaseTest.run_compare_torch(
+                [(3, 65, 10), (3, 65, 10)],
+                InverseSpectrogramModel(),
+                backend=backend,
+                compute_unit=compute_unit,
             )
 
 

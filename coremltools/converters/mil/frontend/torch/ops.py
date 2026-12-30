@@ -9599,6 +9599,33 @@ def stft(context, node):
     context.add(stft_res, node.name)
 
 
+@register_torch_op
+def istft(context, node):
+    """
+    Lowers torch.istft with the dialect op `complex_istft` from complex_dialect_ops.py
+    """
+    inputs = _get_inputs(context, node, min_expected=2)
+
+    # The optional arguments, in the order of the torch schema.
+    optional_args = (
+        "hop_length",
+        "win_length",
+        "window",
+        "center",
+        "normalized",
+        "onesided",
+        "length",
+        "return_complex",
+    )
+    kwargs = {}
+    for i, name in enumerate(optional_args, start=2):
+        positional = inputs[i] if len(inputs) > i else None
+        kwargs[name] = _get_kwinputs(context, node, name, default=[positional])[0]
+
+    istft_res = mb.complex_istft(input=inputs[0], n_fft=inputs[1], **kwargs)
+    context.add(istft_res, node.name)
+
+
 def _torchvision_roi_align_const_int(x: Var, name: str) -> int:
     if x.val is None:
         raise ValueError(f"torchvision::roi_align requires constant {name}.")
