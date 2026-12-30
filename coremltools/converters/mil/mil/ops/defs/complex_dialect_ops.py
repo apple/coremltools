@@ -857,6 +857,7 @@ class complex_stft(operation.Operation):
 
         return types.tensor(output_type, tuple(output_shape))
 
+
 @register_op(namespace="complex")
 class complex_istft(operation.Operation):
     """
@@ -864,28 +865,35 @@ class complex_istft(operation.Operation):
 
     Parameters
     ----------
-    input: tensor<\*V, complex64> (Required)
-        * A complex tensor where real and imag parts have the same shape.
+    input: tensor<\\*V, complex64> (Required)
+        * The complex spectrogram, with shape ``[B, N, T]`` or ``[N, T]``, where ``N`` is the
+          number of frequency bins and ``T`` is the number of frames.
+        * ``N`` is ``n_fft // 2 + 1`` if ``onesided``, otherwise ``n_fft``.
     n_fft: const i32 (Required)
         * Size of the fourier transform.
-    hop_length: const i32 (Optional)
-        * Stride between window frames of the input tensor.
-    win_length: const i32 (optional)
+    hop_length: const i32 (Optional, Default=``n_fft // 4``)
+        * Stride between neighboring frames of the output tensor.
+    win_length: const i32 (Optional, Default=``n_fft``)
         * The size of the window frame.
-    window: tensor<1, win_length> (optional)
-        * The window to apply to the input signal before performing the fourier transform.
-    normalized: const bool (optional, Default=``false``)
-        * Whether to normalize the results of the STFT
-    onesided: const bool (optional, Default=``true``)
-        * Whether the STFT was onesieded
-    length: const i32 (Required)
-        * Output fixed length, which will be zeropadded
-
+    window: const tensor<[win_length], fp32> (Optional, Default to all 1s)
+        * The window that was applied by the STFT.
+    center: const bool (Optional, Default=``true``)
+        * Whether the signal was padded on both sides by the STFT, so that ``n_fft // 2``
+          elements need to be trimmed from the start (and from the end if ``length`` is not given).
+    normalized: const bool (Optional, Default=``false``)
+        * Whether the STFT was normalized by ``1 / sqrt(n_fft)``.
+    onesided: const bool (Optional, Default=``N != n_fft``)
+        * Whether the STFT was onesided.
+    length: const i32 (Optional)
+        * The length of the output signal, which is trimmed or padded with zeros to match it.
+    return_complex: const bool (Optional, Default=``false``)
+        * Whether the output is complex. If not, the input is assumed to be the STFT of a
+          real-valued signal, and only its first ``n_fft // 2 + 1`` frequency bins are used.
 
     Returns
     -------
-    tensor<\*D, T>
-        * The output tensor
+    tensor<\\*D, T>
+        * The output tensor, with shape ``[B, L]`` or ``[L]``.
 
     Attributes
     ----------
@@ -893,17 +901,17 @@ class complex_istft(operation.Operation):
 
     References
     ----------
-    See `torch.istft <https://pytorch.org/docs/2.0/generated/torch.istft.html>`_.
+    See `torch.istft <https://pytorch.org/docs/stable/generated/torch.istft.html>`_.
     """
 
     input_spec = InputSpec(
-        input=TensorInputType(type_domain=types.complex),
+        input=TensorInputType(type_domain=types.complex64),
         n_fft=TensorInputType(const=True, type_domain=types.int32),
         hop_length=TensorInputType(const=True, optional=True, type_domain=types.int32),
         win_length=TensorInputType(const=True, optional=True, type_domain=types.int32),
         window=TensorInputType(const=True, optional=True, type_domain=types.fp32),
-        center=TensorInputType(const=True, type_domain=types.bool),
-        normalized=TensorInputType(const=True, optional=False, type_domain=types.bool),
+        center=TensorInputType(const=True, optional=True, type_domain=types.bool),
+        normalized=TensorInputType(const=True, optional=True, type_domain=types.bool),
         onesided=TensorInputType(const=True, optional=True, type_domain=types.bool),
         length=TensorInputType(const=True, optional=True, type_domain=types.int32),
         return_complex=TensorInputType(const=True, optional=True, type_domain=types.bool),
@@ -911,26 +919,64 @@ class complex_istft(operation.Operation):
 
     def default_inputs(self):
         return DefaultInputs(
-            hop_length = None,
-            win_length = None,
-            window = None,
-            normalized = False,
-            onesided = True,
-            length = None,
-            return_complex = True,
+            hop_length=None,
+            win_length=None,
+            window=None,
+            center=True,
+            normalized=False,
+            onesided=None,
+            length=None,
+            return_complex=False,
         )
 
     def type_inference(self):
-        output_type = (types.complex64) if self.return_complex else (types.fp32)
+        if self.input.rank not in (2, 3):
+            raise ValueError(f"istft expects an input of rank 2 or 3, got rank {self.input.rank}.")
 
-        # add batch size if given
-        output_shape = [self.input.shape[0] if self.input.rank == 3 else 1]
+        fft_size, n_frames = self.input.shape[-2:]
+        if is_symbolic(fft_size) or is_symbolic(n_frames):
+            raise ValueError(
+                "istft expects a static number of frequency bins and frames, got input shape "
+                f"{self.input.shape}."
+            )
+        n_fft = self.n_fft.val
+        hop_length = self.hop_length.val if self.hop_length else n_fft // 4
+        win_length = self.win_length.val if self.win_length else n_fft
 
-        if self.length:
-            output_shape += [self.length]
+        if not 0 < win_length <= n_fft:
+            raise ValueError(f"istft expects 0 < win_length <= n_fft, got win_length={win_length}.")
+        if not 0 < hop_length <= win_length:
+            raise ValueError(
+                f"istft expects 0 < hop_length <= win_length, got hop_length={hop_length}."
+            )
+        if self.window is not None and self.window.shape != (win_length,):
+            raise ValueError(
+                f"istft expects a window of shape ({win_length},), got {self.window.shape}."
+            )
+
+        onesided = self.onesided.val if self.onesided else fft_size != n_fft
+        if onesided and self.return_complex.val:
+            raise ValueError("istft cannot return a complex output for a onesided input.")
+        expected_fft_size = n_fft // 2 + 1 if onesided else n_fft
+        if fft_size != expected_fft_size:
+            raise ValueError(
+                f"istft expects {expected_fft_size} frequency bins for n_fft={n_fft} and "
+                f"onesided={bool(onesided)}, got {fft_size}."
+            )
+
+        if self.length is not None:
+            output_length = self.length.val
         else:
-            n_frames = self.input.shape[-1]
-            hop_length = self.hop_length.val if self.hop_length else self.n_fft.val // 4
-            output_shape += [self.n_fft.val + hop_length * (n_frames - 1)]
+            output_length = n_fft + hop_length * (n_frames - 1)
+            if self.center.val:
+                output_length -= 2 * (n_fft // 2)
+        if output_length <= 0:
+            raise ValueError(f"istft expects a positive output length, got {output_length}.")
 
-        return types.tensor(output_type, tuple(output_shape))
+        output_type = (
+            self.input.dtype
+            if self.return_complex.val
+            else infer_fp_dtype_from_complex(self.input.dtype)
+        )
+        # The batch dimension is optional.
+        return types.tensor(output_type, tuple(self.input.shape[:-2]) + (output_length,))
