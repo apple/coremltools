@@ -8,14 +8,45 @@ import itertools
 import numpy as np
 import pytest
 
+import coremltools as ct
 from coremltools.converters.mil.mil import Builder as mb
-from coremltools.converters.mil.mil import types
+from coremltools.converters.mil.mil import get_new_symbol, types
 from coremltools.converters.mil.mil.ops.tests.iOS17 import backends
 from coremltools.converters.mil.mil.ops.tests.testing_utils import run_compare_builder
 from coremltools.converters.mil.testing_reqs import compute_units
 
 
 class TestTopK:
+    @pytest.mark.parametrize("axis", [0, -1])
+    @pytest.mark.parametrize("return_indices", [True, False])
+    def test_topk_select_all(self, axis, return_indices):
+        x = np.array([[2, 3, 1], [5, 4, 6]], dtype=np.float32)
+
+        @mb.program(input_specs=[], opset_version=ct.target.iOS17)
+        def prog():
+            return mb.topk(x=x, k=-1, axis=axis, return_indices=return_indices)
+
+        outputs = prog["main"].outputs
+        assert len(outputs) == (2 if return_indices else 1)
+        expected_indices = np.argsort(-x, axis=axis)
+        expected_values = np.take_along_axis(x, expected_indices, axis=axis)
+        np.testing.assert_array_equal(outputs[0].val, expected_values)
+        assert outputs[0].shape == x.shape
+        if return_indices:
+            assert outputs[1].shape == x.shape
+            np.testing.assert_array_equal(outputs[1].val, expected_indices)
+
+    def test_topk_select_all_symbolic_axis(self):
+        shape = (2, get_new_symbol())
+
+        @mb.program(input_specs=[mb.TensorSpec(shape=shape)], opset_version=ct.target.iOS17)
+        def prog(x):
+            return mb.topk(x=x, k=-1)
+
+        values, indices = prog["main"].outputs
+        assert values.shape == shape
+        assert indices.shape == shape
+
     @pytest.mark.parametrize(
         "compute_unit, backend, x_dtype, k_dtype",
         itertools.product(

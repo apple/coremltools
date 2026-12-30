@@ -189,3 +189,7 @@ class topk(_topk_iOS16):
             return value_type, indices_type
         else:
             return super().type_inference()
+
+    def _effective_k(self):
+        # Starting in iOS 17, k=-1 selects the entire axis.
+        return self.x.shape[self.axis.val] if self.k.val == -1 else self.k.val
