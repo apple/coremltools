@@ -814,10 +814,13 @@ class topk(Operation):
             ascending=False,
         )
 
+    def _effective_k(self):
+        return self.k.val
+
     def type_inference(self):
         x_type = self.x.dtype
         x_shape = self.x.shape
-        k = self.k.val
+        k = self._effective_k()
         axis = self.axis.val
 
         if not is_symbolic(x_shape[axis]) and k > x_shape[axis]:
@@ -834,7 +837,7 @@ class topk(Operation):
         if not self.ascending.val:
             indices = np.argsort(-self.x.val, axis=self.axis.val)
         slc = [slice(None)] * self.x.rank
-        slc[self.axis.val] = slice(0, self.k.val)
+        slc[self.axis.val] = slice(0, self._effective_k())
         indices = indices[tuple(slc)]
         values = np.take_along_axis(self.x.val, indices, axis=self.axis.val)
         return values, indices
