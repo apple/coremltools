@@ -380,6 +380,165 @@ def _stft(
 
     return real_result, imag_result
 
+def _istft(
+    input_real: Var,
+    input_imaginary: Var,
+    n_fft: Var,
+    hop_length: Optional[Var],
+    win_length: Optional[Var],
+    window: Optional[Var],
+    center: Optional[Var],
+    normalized: Optional[Var],
+    onesided: Optional[Var],
+    length: Optional[Var],
+) -> Tuple[Var, Var]:
+    """
+    We can write ISTFT in terms of convolutions with a DFT kernel.
+
+    The input has shape (channels, fft_size, n_frames)
+
+    References:
+        H. Zhivomirov, “On the Development of STFT-analysis and ISTFT-synthesis Routines and their Practical Implementation,” TEM Journal, vol. 8, no. 1, pp. 56–64, 2019.
+        https://en.wikipedia.org/wiki/Discrete_Fourier_transform
+    """
+    # Set the default hop, if it's not already specified
+    hop_length = hop_length or mb.floor_div(x=n_fft, y=4)
+
+    # By default, use the entire frame
+    win_length = win_length or n_fft
+
+    input_shape = mb.shape(x=input_real)
+    if input_real.rank == 3:
+        channels, fft_size, n_frames = input_shape.val
+    else:
+        channels = None
+        fft_size, n_frames = input_shape.val
+
+    expected_output_signal_len = n_fft.val + hop_length.val * (n_frames - 1)
+
+    is_onesided = True if fft_size != n_fft.val else onesided and onesided.val
+    cos_base, sin_base = _calculate_dft_matrix(n_fft, onesided=is_onesided)
+
+    # create a window of centered 1s of the requested size
+    if win_length:
+        window = _get_window(win_length=win_length, n_fft=n_fft, window=window)
+
+    # apply time window
+    if window:
+        cos_base = mb.mul(x=window, y=cos_base)
+        sin_base = mb.mul(x=window, y=sin_base)
+
+    hop_size = mb.expand_dims(x=hop_length, axes=(0,))
+
+    signal_real = input_real
+    signal_imaginary = input_imaginary
+
+    # De-normalized signal before applying the IFT
+    if normalized and normalized.val:
+        multiplier = mb.sqrt(x=mb.cast(x=n_fft, dtype="fp32"))
+        signal_real = mb.mul(x=signal_real, y=multiplier)
+        signal_imaginary = mb.mul(x=signal_imaginary, y=multiplier)
+
+    # Convolve the DFT kernel with the input signal
+    # We can describe the IDFT in terms of DFT just by swapping the input and output.
+    # ref: https://en.wikipedia.org/wiki/Discrete_Fourier_transform#Expressing_the_inverse_DFT_in_terms_of_the_DFT
+    # IDFT(X[K]) --> x[n]=(1/N)*swap(DFT(swap(X[k]))), and K=N
+    # So using the definition in stft function, we get:
+    #   real(x[n]) = Σ(a[k]*cos(2π*k/K*n)+b[k]*sin(2π*k/K*n))
+    #   imag(x[n]) = Σ(b[k]*cos(2π*k/K*n)-a[k]*sin(2π*k/K*n))
+    cos_windows_real = mb.matmul(x=signal_real, y=cos_base, transpose_x=True)
+    sin_windows_real = mb.matmul(x=signal_real, y=sin_base, transpose_x=True)
+    cos_windows_imag = mb.matmul(x=signal_imaginary, y=cos_base, transpose_x=True)
+    sin_windows_imag = mb.matmul(x=signal_imaginary, y=sin_base, transpose_x=True)
+
+    real_result = mb.add(x=cos_windows_real, y=sin_windows_imag)
+    imag_result = mb.sub(x=cos_windows_imag, y=sin_windows_real)
+
+    # Divide by N
+    n_fft = mb.cast(x=n_fft, dtype="fp32")
+    real_result = mb.real_div(x=real_result, y=n_fft)
+    imag_result = mb.real_div(x=imag_result, y=n_fft)
+
+    # Overlap-add
+    real_result = _overlap_add(x=real_result, n_fft=n_fft, hop_length=hop_length)
+    imag_result = _overlap_add(x=imag_result, n_fft=n_fft, hop_length=hop_length)
+
+    # Normalize by the window square
+    window_square = mb.mul(x=window, y=window)
+    window_mtx = mb.stack(values=[window_square] * n_frames, axis=0)
+    window_mtx = mb.expand_dims(x=window_mtx, axes=(0,))
+    window_envelope = _overlap_add(x=window_mtx, n_fft=n_fft, hop_length=hop_length)
+
+    # After this operation if it didn't have any channels dimention it adds one
+    real_result = mb.real_div(x=real_result, y=window_envelope)
+    imag_result = mb.real_div(x=imag_result, y=window_envelope)
+    # We need to adapt last dimension
+    if length is not None:
+        if length.val > expected_output_signal_len:
+            real_result = mb.pad(x=real_result, pad=(0, length.val - expected_output_signal_len))
+            imag_result = mb.pad(x=imag_result, pad=(0, length.val - expected_output_signal_len))
+        elif length.val < expected_output_signal_len:
+            real_result = mb.slice_by_size(x=real_result, begin=[0,0], size=[-1, length.val])
+            imag_result = mb.slice_by_size(x=imag_result, begin=[0,0], size=[-1, length.val])
+
+    return real_result, imag_result
+
+def _overlap_add(
+    x: Var,
+    n_fft: Var,
+    hop_length: Var,
+) -> Var:
+    """
+    The input has shape (channels, n_frames, fft_size)
+    """
+    input_shape = mb.shape(x=x)
+
+    # Create empty output with final shape
+    if x.rank == 3:
+        channels, n_frames, _= input_shape.val
+        output = mb.fill(shape=(channels, int(n_fft.val + hop_length.val * (n_frames - 1)),), value=0.)
+    else:
+        channels = None
+        n_frames, _ = input_shape.val
+        output = mb.fill(shape=(int(n_fft.val + hop_length.val * (n_frames - 1)),), value=0.)
+
+    # Create an index used later on overlap add
+    n_fft = mb.cast(x=n_fft, dtype="int32")
+    local_idx = mb.range_1d(start=0, end=n_fft, step=1)
+
+    # Split data into frames and iterate
+    signal_frames = mb.split(x=x, num_splits=n_frames, axis=1 if channels else 0)
+
+    for frame_num, frame in enumerate(signal_frames):
+        frame = mb.squeeze(x=frame, axes=[1] if channels else [0])
+
+        # Create index to align data frames
+        global_idx = mb.add(x=local_idx , y=frame_num*hop_length.val)
+        if channels:
+            global_idx = mb.stack(values=[global_idx] * channels, axis=0)
+
+        # Add data frame
+        output = mb.scatter_along_axis(data=output, indices=global_idx, updates=frame, axis=1 if channels else 0, mode="add")
+
+    return output
+
+def _get_window(
+    win_length: Var,
+    n_fft: Var,
+    window: Optional[Var],
+) -> Var:
+    n_left = (n_fft.val - win_length.val) // 2
+    n_right = n_fft.val - win_length.val - n_left
+
+    left = mb.fill(shape=(n_left,), value=0.)
+    if not window:
+        window = mb.fill(shape=(win_length.val,), value=1.)
+    right = mb.fill(shape=(n_right,), value=0.)
+
+    # concatenate
+    return mb.concat(values=(left, window, right), axis=0)
+
+
 def _wrap_complex_output(original_output: Var, real_data: Var, imag_data: Var) -> ComplexVar:
     return ComplexVar(
         name=original_output.name + "_lowered",
@@ -580,6 +739,27 @@ def _lower_complex_stft(op: Operation):
     )
 
     return _wrap_complex_output(op.outputs[0], real, imag)
+
+
+@LowerComplex.register_lower_func(op_type="complex_istft")
+def _lower_complex_istft(op: Operation):
+
+    # check parameters for validity
+    if not types.is_complex(op.input.dtype):
+        raise TypeError("Input type must be complex")
+    if op.win_length and op.win_length.val > op.n_fft.val:
+        raise ValueError("Window length must be less than or equal to n_fft")
+    if op.return_complex and op.onesided and op.onesided.val:
+        raise ValueError("Complex output is not compatible with onesided")
+
+    real, imag = _istft(
+        op.input.real, op.input.imag,
+        op.n_fft, op.hop_length, op.win_length, op.window, op.center, op.normalized, op.onesided, op.length)
+
+    if op.return_complex:
+        return _wrap_complex_output(op.outputs[0], real, imag)
+    else:
+        return real
 
 
 @LowerComplex.register_lower_func(op_type="complex_shape")
