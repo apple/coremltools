@@ -71,6 +71,12 @@ def _recurse(
         left_child_id = scikit_tree.children_left[node_id]
         right_child_id = scikit_tree.children_right[node_id]
 
+        # Check if scikit-learn tree has missing_go_to_left attribute (added in sklearn 1.2+)
+        # This determines which child a missing value (NaN) should follow
+        missing_value_tracks_true_child = False
+        if hasattr(scikit_tree, "missing_go_to_left"):
+            missing_value_tracks_true_child = bool(scikit_tree.missing_go_to_left[node_id])
+
         # Add a branch node
         coreml_tree.add_branch_node(
             tree_id,
@@ -80,6 +86,7 @@ def _recurse(
             branch_mode,
             left_child_id,
             right_child_id,
+            missing_value_tracks_true_child=missing_value_tracks_true_child,
         )
 
         # Now recurse

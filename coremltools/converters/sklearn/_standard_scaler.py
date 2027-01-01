@@ -58,8 +58,13 @@ def convert(model, input_features, output_features):
 
     # Set the parameters
     tr_spec = spec.scaler
-    for x in model.mean_:
-        tr_spec.shiftValue.append(-x)
+    if model.with_mean:
+        for x in model.mean_:
+            tr_spec.shiftValue.append(-x)
+    else:
+        # When with_mean=False, no centering is applied, so shiftValue should be 0
+        for _ in model.mean_:
+            tr_spec.shiftValue.append(0.0)
 
     for x in model.scale_:
         tr_spec.scaleValue.append(1.0 / x)
