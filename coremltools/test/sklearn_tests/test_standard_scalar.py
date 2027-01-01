@@ -62,3 +62,48 @@ class StandardScalerTestCase(unittest.TestCase):
         metrics = evaluate_transformer(spec, input_data, output_data)
 
         assert metrics["num_errors"] == 0
+
+
+@unittest.skipIf(not _HAS_SKLEARN, "Missing scikit-learn. Skipping tests.")
+class StandardScalerSpecTestCase(unittest.TestCase):
+    """The exported shift and scale must match what the model actually applies.
+
+    Spec-level: this reads the exported protobuf, so it needs no Core ML
+    runtime and runs on every platform (#2985).
+    """
+
+    def _exported_scaler(self, model):
+        spec = converter.convert(model, ["a"], "out").get_spec()
+        return spec.pipeline.models[-1].scaler
+
+    def test_default_scaler_centers_and_scales(self):
+        scaler = self._exported_scaler(StandardScaler().fit(np.array([[2.0], [6.0]])))
+
+        assert list(scaler.shiftValue) == [-4.0]
+        assert list(scaler.scaleValue) == [0.5]
+
+    def test_with_mean_false_does_not_shift(self):
+        scaler = self._exported_scaler(
+            StandardScaler(with_mean=False).fit(np.array([[2.0], [6.0]]))
+        )
+
+        assert list(scaler.shiftValue) == [0.0]
+        assert list(scaler.scaleValue) == [0.5]
+
+    def test_with_std_false_does_not_scale(self):
+        scaler = self._exported_scaler(
+            StandardScaler(with_std=False).fit(np.array([[2.0], [6.0]]))
+        )
+
+        assert list(scaler.shiftValue) == [-4.0]
+        assert list(scaler.scaleValue) == [1.0]
+
+    def test_with_mean_and_std_false_is_the_identity(self):
+        scaler = self._exported_scaler(
+            StandardScaler(with_mean=False, with_std=False).fit(
+                np.array([[2.0], [6.0]])
+            )
+        )
+
+        assert list(scaler.shiftValue) == [0.0]
+        assert list(scaler.scaleValue) == [1.0]

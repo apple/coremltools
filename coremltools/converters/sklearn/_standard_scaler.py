@@ -56,13 +56,30 @@ def convert(model, input_features, output_features):
     spec.specificationVersion = SPECIFICATION_VERSION
     spec = _set_transform_interface_params(spec, input_features, output_features)
 
-    # Set the parameters
+    # Set the parameters. `with_mean=False` still leaves `mean_` computed, and
+    # `with_std=False` leaves `scale_` as None, so writing either of them
+    # unconditionally either changed the exported transformation (#2985) or
+    # crashed on the None. Emit an identity value for the part the model does
+    # not apply, so both vectors keep one entry per feature.
     tr_spec = spec.scaler
-    for x in model.mean_:
-        tr_spec.shiftValue.append(-x)
+    n_features = int(getattr(model, "n_features_in_", 0))
+    if not n_features:
+        n_features = len(model.mean_) if model.mean_ is not None else (
+            len(model.scale_) if model.scale_ is not None else 0)
 
-    for x in model.scale_:
-        tr_spec.scaleValue.append(1.0 / x)
+    if model.with_mean and model.mean_ is not None:
+        for x in model.mean_:
+            tr_spec.shiftValue.append(-x)
+    else:
+        for _ in range(n_features):
+            tr_spec.shiftValue.append(0.0)
+
+    if model.with_std and model.scale_ is not None:
+        for x in model.scale_:
+            tr_spec.scaleValue.append(1.0 / x)
+    else:
+        for _ in range(n_features):
+            tr_spec.scaleValue.append(1.0)
 
     return _MLModel(spec)
 
@@ -87,4 +104,10 @@ def get_input_dimension(model):
 
     _sklearn_util.check_fitted(model, lambda m: hasattr(m, "mean_"))
     _sklearn_util.check_fitted(model, lambda m: hasattr(m, "scale_"))
-    return len(model.mean_)
+    # `mean_` and `scale_` are both None for a scaler that neither centers nor
+    # scales, so the feature count has to come from the model itself.
+    if model.mean_ is not None:
+        return len(model.mean_)
+    if model.scale_ is not None:
+        return len(model.scale_)
+    return int(getattr(model, "n_features_in_", 0))
