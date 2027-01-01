@@ -59,7 +59,7 @@ def convert(model, input_features, output_features):
     # Set the parameters
     tr_spec = spec.scaler
     for x in model.mean_:
-        tr_spec.shiftValue.append(-x)
+        tr_spec.shiftValue.append(-x if model.with_mean else 0.0)
 
     for x in model.scale_:
         tr_spec.scaleValue.append(1.0 / x)

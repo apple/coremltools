@@ -62,3 +62,29 @@ class StandardScalerTestCase(unittest.TestCase):
         metrics = evaluate_transformer(spec, input_data, output_data)
 
         assert metrics["num_errors"] == 0
+
+
+@unittest.skipIf(not _HAS_SKLEARN, "Missing scikit-learn. Skipping tests.")
+class StandardScalerSpecTestCase(unittest.TestCase):
+    def test_spec_respects_with_mean(self):
+        X = np.array([[2.0, -3.0, 7.0], [6.0, 1.0, 7.0], [10.0, 5.0, 7.0]])
+        X_test = np.array([[4.0, 2.0, 7.0], [12.0, -5.0, 9.0]])
+
+        for n_features in (1, 3):
+            for with_mean in (True, False):
+                with self.subTest(n_features=n_features, with_mean=with_mean):
+                    model = StandardScaler(with_mean=with_mean).fit(X[:, :n_features])
+                    spec = converter.convert(model, "input", "out").get_spec()
+                    if spec.WhichOneof("Type") == "pipeline":
+                        spec = spec.pipeline.models[-1]
+                    self.assertTrue(spec.HasField("scaler"))
+                    scaler = spec.scaler
+
+                    # Evaluate the exported affine parameters without requiring
+                    # the macOS Core ML runtime.
+                    result = (
+                        X_test[:, :n_features] + np.array(scaler.shiftValue)
+                    ) * np.array(scaler.scaleValue)
+                    np.testing.assert_allclose(
+                        result, model.transform(X_test[:, :n_features])
+                    )
