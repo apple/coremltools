@@ -70,6 +70,7 @@ def _recurse(
         feature_value = scikit_tree.threshold[node_id]
         left_child_id = scikit_tree.children_left[node_id]
         right_child_id = scikit_tree.children_right[node_id]
+        missing_go_to_left = getattr(scikit_tree, "missing_go_to_left", None)
 
         # Add a branch node
         coreml_tree.add_branch_node(
@@ -80,6 +81,9 @@ def _recurse(
             branch_mode,
             left_child_id,
             right_child_id,
+            missing_value_tracks_true_child=(
+                missing_go_to_left is not None and bool(missing_go_to_left[node_id])
+            ),
         )
 
         # Now recurse
