@@ -5,6 +5,8 @@
 
 import unittest
 
+import numpy as np
+
 from ..utils import load_test_data
 from coremltools._deps import _HAS_SKLEARN, _HAS_XGBOOST
 
@@ -67,6 +69,31 @@ class DecisionTreeRegressorScikitTest(unittest.TestCase):
         ].treeEnsembleRegressor.treeEnsemble
         self.assertIsNotNone(tr)
         self.assertEqual(len(tr.nodes), self.scikit_model.tree_.node_count)
+
+    def test_missing_value_routing(self):
+        if not hasattr(self.scikit_model.tree_, "missing_go_to_left"):
+            self.skipTest("This scikit-learn version does not support missing values in trees.")
+
+        data = [[0.0], [1.0], [2.0], [3.0], [np.nan]]
+        for missing_target in (0.0, 10.0):
+            with self.subTest(missing_target=missing_target):
+                model = DecisionTreeRegressor(max_depth=1, random_state=0)
+                model.fit(data, [0.0, 0.0, 10.0, 10.0, missing_target])
+                spec = skl_converter.convert(model, "x", "y").get_spec()
+                regressor = spec.pipelineRegressor.pipeline.models[-1]
+                tree = regressor.treeEnsembleRegressor.treeEnsemble
+                nodes = {node.nodeId: node for node in tree.nodes}
+                root = nodes[0]
+                self.assertEqual(
+                    root.missingValueTracksTrueChild, bool(model.tree_.missing_go_to_left[0])
+                )
+                child_id = (
+                    root.trueChildNodeId if root.missingValueTracksTrueChild else root.falseChildNodeId
+                )
+                self.assertEqual(
+                    nodes[child_id].evaluationInfo[0].evaluationValue,
+                    model.predict([[np.nan]])[0],
+                )
 
     def test_conversion_bad_inputs(self):
         # Error on converting an untrained model
