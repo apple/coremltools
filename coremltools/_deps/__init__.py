@@ -54,7 +54,7 @@ MSG_ONLY_MACOS = "Only supported on macOS"
 _HAS_SKLEARN = True
 _SKLEARN_VERSION = None
 _SKLEARN_MIN_VERSION = "0.17"
-_SKLEARN_MAX_VERSION = "1.5.1"
+_SKLEARN_MAX_VERSION = "1.7.2"
 
 
 def __get_sklearn_version(version):
