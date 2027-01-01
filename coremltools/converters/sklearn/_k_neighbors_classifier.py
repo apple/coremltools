@@ -241,6 +241,12 @@ def _check_distance_metric(model):
     elif model.metric == "minkowski" and model.p == 2:
         is_valid = True
 
+    metric_params = getattr(model, "metric_params", None) or {}
+    if is_valid and metric_params.get("w") is not None:
+        raise ValueError(
+            "KNeighborsClassifier conversion does not support weighted Minkowski distances"
+        )
+
     # There are a number of other distance metrics supported by scikit that CoreML doesn't currently support.
 
     if not is_valid:
