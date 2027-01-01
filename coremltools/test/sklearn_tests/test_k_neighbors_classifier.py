@@ -5,6 +5,7 @@
 
 import unittest
 
+import numpy as np
 from scipy import sparse
 
 from coremltools._deps import _HAS_SKLEARN
@@ -254,6 +255,66 @@ class KNeighborsClassifierScikitTest(unittest.TestCase):
         sklearn_model.fit(X_train, binarized_y)
 
         self.assertRaises(ValueError, sklearn.convert, sklearn_model)
+
+    def test_conversion_non_consecutive_int_labels(self):
+        """Tests that integer labels are exported as labels, not as indices into classes_."""
+        X = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+        y = np.array([10, 20, 10, 20])
+        for algorithm in ("brute", "kd_tree"):
+            scikit_model = KNeighborsClassifier(n_neighbors=1, algorithm=algorithm)
+            scikit_model.fit(X, y)
+
+            coreml_spec = sklearn.convert(scikit_model, "x", "y").get_spec()
+
+            self.assertEqual(
+                list(coreml_spec.kNearestNeighborsClassifier.int64ClassLabels.vector),
+                y.tolist(),
+            )
+            self.assertEqual(
+                coreml_spec.description.output[0].type.WhichOneof("Type"), "int64Type"
+            )
+
+    def test_conversion_string_labels(self):
+        """Tests that string labels are exported as string labels."""
+        X = np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+        y = np.array(["setosa", "virginica", "setosa", "versicolor"])
+        for algorithm in ("brute", "kd_tree"):
+            scikit_model = KNeighborsClassifier(n_neighbors=1, algorithm=algorithm)
+            scikit_model.fit(X, y)
+
+            coreml_spec = sklearn.convert(scikit_model, "x", "y").get_spec()
+
+            self.assertTrue(
+                coreml_spec.kNearestNeighborsClassifier.HasField("stringClassLabels")
+            )
+            self.assertEqual(
+                list(coreml_spec.kNearestNeighborsClassifier.stringClassLabels.vector),
+                y.tolist(),
+            )
+            self.assertEqual(
+                coreml_spec.description.output[0].type.WhichOneof("Type"), "stringType"
+            )
+
+    def test_exported_samples_predict_like_scikit(self):
+        """Tests that the exported samples and labels predict like scikit-learn."""
+        rng = np.random.RandomState(0)
+        X = rng.rand(60, 3)
+        y = rng.choice([-7, 3, 42], size=60)
+        queries = rng.rand(25, 3)
+        for algorithm in ("brute", "kd_tree"):
+            scikit_model = KNeighborsClassifier(n_neighbors=1, algorithm=algorithm)
+            scikit_model.fit(X, y)
+
+            coreml_spec = sklearn.convert(scikit_model, "x", "y").get_spec()
+            knn = coreml_spec.kNearestNeighborsClassifier
+            samples = np.array(
+                [list(s.vector) for s in knn.nearestNeighborsIndex.floatSamples]
+            )
+            labels = np.array(list(knn.int64ClassLabels.vector))
+            distances = ((queries[:, None, :] - samples[None, :, :]) ** 2).sum(axis=2)
+            implied = labels[np.argmin(distances, axis=1)]
+
+            self.assertEqual(implied.tolist(), scikit_model.predict(queries).tolist())
 
     def validate_labels(self, spec, expected):
         """Validate the labels returned from the converted scikit KNeighborsClassifier"""

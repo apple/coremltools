@@ -118,8 +118,11 @@ def _convert_k_neighbors_classifier(model, input_name, output_name):
     # predictedFeatureName is required since KNN is a classifier and it should be same as outputName.
     spec.description.predictedFeatureName = output_label.name
 
-    # Need to confirm if scikit only accepts integer labels
-    output_label.type.int64Type.MergeFromString(b"")
+    # scikit-learn accepts integer or string class labels; export the same kind.
+    if _has_string_labels(model):
+        output_label.type.stringType.MergeFromString(b"")
+    else:
+        output_label.type.int64Type.MergeFromString(b"")
     spec.kNearestNeighborsClassifier.uniformWeighting.MergeFromString(b"")
 
     _extract_training_data(model, spec)
@@ -162,8 +165,31 @@ def _extract_training_data(model, spec):
             for feature in sample:
                 coreml_sample.vector.append(feature)
 
-    for label in model._y:
-        spec.kNearestNeighborsClassifier.int64ClassLabels.vector.append(label)
+    # model._y holds each sample's index into model.classes_, not the label itself.
+    labels = _training_labels(model)
+    if _has_string_labels(model):
+        spec.kNearestNeighborsClassifier.stringClassLabels.vector.extend(
+            str(label) for label in labels
+        )
+    else:
+        spec.kNearestNeighborsClassifier.int64ClassLabels.vector.extend(
+            int(label) for label in labels
+        )
+
+
+def _training_labels(model):
+    """Get the class label of each training sample, in the same order as the samples."""
+    if np.ndim(model._y) != 1:
+        raise ValueError(
+            "KNeighborsClassifier models fitted with multi-output targets are not "
+            "supported for CoreML conversion."
+        )
+    return np.asarray(model.classes_)[model._y]
+
+
+def _has_string_labels(model):
+    """Check if the model was fitted with string class labels."""
+    return all(isinstance(label, str) for label in model.classes_)
 
 
 def get_input_dimension(model):
