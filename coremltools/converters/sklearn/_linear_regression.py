@@ -61,15 +61,20 @@ def _convert(model, features, target):
     # Add parameters for the linear regression.
     lr = spec.glmRegressor
 
+    # Fitting with y shaped (n_samples, 1) adds a target axis to coef_.
+    coefficients = model.coef_
+    if coefficients.ndim == 2:
+        if coefficients.shape[0] != 1:
+            raise ValueError("Only linear regression with a single target is supported.")
+        coefficients = coefficients[0]
+
     if isinstance(model.intercept_, _np.ndarray):
-        assert len(model.intercept_) == 1
-        lr.offset.append(model.intercept_[0])
+        lr.offset.append(model.intercept_.item())
     else:
         lr.offset.append(model.intercept_)
 
     weights = lr.weights.add()
-    for i in model.coef_:
-        weights.value.append(i)
+    weights.value.extend(coefficients)
     return spec
 
 
@@ -79,4 +84,4 @@ def get_input_dimension(model):
             "scikit-learn not found. scikit-learn conversion API is disabled."
         )
     _sklearn_util.check_fitted(model, lambda m: hasattr(m, "coef_"))
-    return model.coef_.size
+    return model.coef_.shape[-1]
