@@ -320,6 +320,13 @@ def _convert_sklearn_model(
         last_sk_obj, current_input_features, output_features
     )._spec
 
+    if pipeline_list and last_sk_m is _k_neighbors_classifier:
+        # Standalone KNN models use FLOAT32, but pipeline inputs must match
+        # the feature vector produced by the preceding transformer.
+        previous_output = pipeline_list[-1].spec.description.output[0]
+        knn_input = last_spec.description.input[0]
+        knn_input.type.multiArrayType.dataType = previous_output.type.multiArrayType.dataType
+
     pipeline_list.append(Output(last_spec, current_input_features, output_features))
 
     # Now, create the pipeline and return the spec for it.

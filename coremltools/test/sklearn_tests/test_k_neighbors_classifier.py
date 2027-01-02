@@ -37,6 +37,16 @@ class KNeighborsClassifierScikitTest(unittest.TestCase):
         scikit_model = KNeighborsClassifier()
         self.assertRaises(TypeError, sklearn.convert, scikit_model)
 
+    def test_conversion_with_named_features(self):
+        """The classifier must accept the feature vectorizer's output type."""
+        scikit_model = KNeighborsClassifier().fit(self.iris_X, self.iris_y)
+        feature_names = ["sepal_length", "sepal_width", "petal_length", "petal_width"]
+        spec = sklearn.convert(scikit_model, feature_names, "class").get_spec()
+
+        vectorizer, classifier = spec.pipelineClassifier.pipeline.models
+        vector_type = vectorizer.description.output[0].type
+        self.assertEqual(classifier.description.input[0].type, vector_type)
+
     def test_conversion_brute_algorithm(self):
         """Tests conversion of a scikit KNeighborsClassifier using the brute force algorithm."""
         scikit_model = KNeighborsClassifier(algorithm="brute", n_neighbors=42)
