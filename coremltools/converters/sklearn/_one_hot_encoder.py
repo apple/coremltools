@@ -3,6 +3,8 @@
 # Use of this source code is governed by a BSD-3-clause license that can be
 # found in the LICENSE.txt file or at https://opensource.org/licenses/BSD-3-Clause
 
+from bisect import bisect_left
+
 from coremltools import proto
 
 from ... import SPECIFICATION_VERSION
@@ -70,20 +72,11 @@ def convert(model, input_features, output_features):
     expected_output_dimension = update_dimension(model, input_dimension)
     assert output_features[0][1] == datatypes.Array(expected_output_dimension)
 
-    if _SKLEARN_VERSION >= Version("0.22"):
-        model.categorical_features = "all"
-        model.active_features_ = range(expected_output_dimension)
-        model.feature_indices_ = [0]
-        t = 0
-        for i in model._n_features_outs:
-            t = t + i
-            model.feature_indices_.append(t)
-
     # Create a pipeline that can do all of the subsequent feature extraction.
     feature_vectorizer_input_features = []
     feature_vectorizer_size_map = {}
 
-    if model.categorical_features == "all":
+    if _SKLEARN_VERSION >= Version("0.22") or model.categorical_features == "all":
         _categorical_features = set(range(input_dimension))
         _cat_feature_idx_mapping = dict((i, i) for i in range(input_dimension))
     else:
@@ -135,33 +128,33 @@ def convert(model, input_features, output_features):
                     "IgnoreUnknown"
                 )
 
-            # Need to do a quick search to find the part of the active_features_ mask
-            # that represents the categorical variables in our part.  Could do this
-            # with binary search, but we probably don't need speed so much here.
-            def bs_find(a, i):
-                lb, k = 0, len(a)
-                while k > 0:
-                    _idx = lb + (k // 2)
-                    if a[_idx] < i:
-                        lb = _idx + 1
-                        k -= 1
-                    k = k // 2
-
-                return lb
-
-            # Here are the indices we are looking for
-            f_idx_bottom = model.feature_indices_[_cat_feature_idx]
-            f_idx_top = model.feature_indices_[_cat_feature_idx + 1]
-
-            # Now find where in the active features list we should look.
-            cat_feat_idx_bottom = bs_find(model.active_features_, f_idx_bottom)
-            cat_feat_idx_top = bs_find(model.active_features_, f_idx_top)
-            n_cat_values = cat_feat_idx_top - cat_feat_idx_bottom
-
-            for i in range(cat_feat_idx_bottom, cat_feat_idx_top):
-                # The actual categorical value is stored as an offset in the active_features list.
-                cat_idx = model.active_features_[i] - f_idx_bottom
-                ohe_spec.int64Categories.vector.append(cat_idx)
+            if _SKLEARN_VERSION >= Version("0.22"):
+                categories = model.categories_[_cat_feature_idx]
+                n_cat_values = len(categories)
+                infrequent = getattr(model, "infrequent_categories_", None)
+                if n_cat_values != model._n_features_outs[_cat_feature_idx] or (
+                    infrequent is not None and infrequent[_cat_feature_idx] is not None
+                ):
+                    raise ValueError(
+                        "OneHotEncoder with dropped or grouped categories is unsupported."
+                    )
+                for category in categories.tolist():
+                    if (
+                        not isinstance(category, (int, float))
+                        or not -(2**63) <= category < 2**63
+                        or category != int(category)
+                    ):
+                        raise ValueError("OneHotEncoder categories must be 64-bit integers.")
+                    ohe_spec.int64Categories.vector.append(int(category))
+            else:
+                # Older sklearn stores each category as an offset in active_features_.
+                start = model.feature_indices_[_cat_feature_idx]
+                end = model.feature_indices_[_cat_feature_idx + 1]
+                first = bisect_left(model.active_features_, start)
+                last = bisect_left(model.active_features_, end)
+                n_cat_values = last - first
+                for i in range(first, last):
+                    ohe_spec.int64Categories.vector.append(model.active_features_[i] - start)
 
             # Add the ohe to the pipeline
             pline.add_model(o_spec)

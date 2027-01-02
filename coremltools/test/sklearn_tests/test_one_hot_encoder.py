@@ -45,6 +45,35 @@ class OneHotEncoderScikitTest(unittest.TestCase):
         )
         self.scikit_model = scikit_model
 
+    @unittest.skipIf(_SKLEARN_VERSION < Version("0.22"), "Requires categories_")
+    def test_noncontiguous_categories(self):
+        model = OneHotEncoder().fit([[-3.0, 20.0], [4.0, 10.0], [9.0, 20.0]])
+        spec = sklearn.convert(model, "data", "out").get_spec()
+
+        categories = [
+            list(step.oneHotEncoder.int64Categories.vector)
+            for step in spec.pipeline.models
+            if step.HasField("oneHotEncoder")
+        ]
+        self.assertEqual(categories, [[-3, 4, 9], [10, 20]])
+
+    @unittest.skipIf(_SKLEARN_VERSION < Version("0.22"), "Requires categories_")
+    def test_unsupported_categories(self):
+        for data in ([[1.5], [2.5]], [["a"], ["b"]], [[0], [2**63]]):
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, "integer"):
+                sklearn.convert(OneHotEncoder().fit(data), "data", "out")
+
+        model = OneHotEncoder(drop="first").fit([[2], [4]])
+        with self.assertRaisesRegex(ValueError, "dropped"):
+            sklearn.convert(model, "data", "out")
+
+    @unittest.skipIf(_SKLEARN_VERSION < Version("1.1"), "Requires min_frequency")
+    def test_grouped_categories(self):
+        # A single infrequent category moves to the end without changing the width.
+        model = OneHotEncoder(min_frequency=2).fit([[2], [4], [4]])
+        with self.assertRaisesRegex(ValueError, "grouped"):
+            sklearn.convert(model, "data", "out")
+
     @unittest.skipUnless(
         _is_macos() and _macos_version() >= (10, 13), "Only supported on macOS 10.13+"
     )
