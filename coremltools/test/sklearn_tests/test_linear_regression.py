@@ -13,7 +13,7 @@ from coremltools.models.utils import (_is_macos, _macos_version,
                                       evaluate_regressor)
 
 if _HAS_SKLEARN:
-    from sklearn.linear_model import LinearRegression
+    from sklearn.linear_model import LinearRegression, Ridge
     from sklearn.preprocessing import OneHotEncoder
     from sklearn.svm import LinearSVR
 
@@ -74,6 +74,23 @@ class LinearRegressionScikitTest(unittest.TestCase):
         for w in lr.weights[0].value:
             self.assertAlmostEqual(w, self.scikit_model.coef_[i])
             i = i + 1
+
+    def test_single_column_target(self):
+        x = [[0, 1], [1, 0], [1, 1]]
+        for estimator in (LinearRegression, Ridge):
+            for fit_intercept in (True, False):
+                with self.subTest(estimator=estimator, fit_intercept=fit_intercept):
+                    model = estimator(fit_intercept=fit_intercept).fit(x, [[2], [3], [5]])
+                    spec = convert(model, ["a", "b"], "target").get_spec()
+                    lr = spec.pipelineRegressor.pipeline.models[-1].glmRegressor
+                    self.assertEqual(len(lr.weights), 1)
+                    self.assertEqual(list(lr.weights[0].value), model.coef_.ravel().tolist())
+                    self.assertAlmostEqual(lr.offset[0], model.predict([[0, 0]]).item())
+
+    def test_multiple_targets_are_rejected(self):
+        model = LinearRegression(fit_intercept=False).fit([[1], [2]], [[1, 2], [2, 4]])
+        with self.assertRaisesRegex(ValueError, "single target"):
+            convert(model, ["a"], "target")
 
     def test_conversion_bad_inputs(self):
         # Error on converting an untrained model
