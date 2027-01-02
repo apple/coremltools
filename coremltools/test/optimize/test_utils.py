@@ -204,6 +204,27 @@ class TestFindIndicesForLut:
 
 
 class TestPackUnpackBits:
+    @pytest.mark.parametrize("nbits, element_num", [(3, 3), (4, 3), (6, 2)])
+    def test_reject_truncated_elements(self, nbits, element_num):
+        packed = np.array([0xFF], dtype=np.uint8)
+        with pytest.raises(ValueError, match="only 8 bits are available"):
+            optimize_utils.restore_elements_from_packed_bits(packed, nbits, element_num)
+
+    @pytest.mark.parametrize("nbits, element_num", [(0, 1), (9, 1), (4, -1)])
+    def test_reject_invalid_unpack_dimensions(self, nbits, element_num):
+        with pytest.raises(ValueError, match="bits per element"):
+            optimize_utils.restore_elements_from_packed_bits(
+                np.array([0], dtype=np.uint8), nbits, element_num
+            )
+
+    def test_ignore_trailing_bits(self):
+        # The high two bits are outside the two requested three-bit values.
+        packed = np.array([0b11010001], dtype=np.uint8)
+        restored = optimize_utils.restore_elements_from_packed_bits(
+            packed, np.int32(3), np.uint64(2)
+        )
+        np.testing.assert_array_equal(restored, [1, 2])
+
     def test_pack_basic(self):
         """
         Original data: [-8, 7, 3, 4, -2].

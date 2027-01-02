@@ -4,6 +4,7 @@
 # found in the LICENSE.txt file or at https://opensource.org/licenses/BSD-3-Clause
 
 import math
+import operator
 from collections import namedtuple
 from typing import Collection, Dict, List, Optional, Tuple, Union
 
@@ -794,7 +795,8 @@ def restore_elements_from_packed_bits(
     """
     Restore elements from packed bits. Requires values that are packed by starting with the
     least significant bit (LSB) and moving upward to the most significant bit (MSB), which is the
-    method used in `pack_elements_into_bits`.
+    method used in `pack_elements_into_bits`. Only the requested elements are decoded.
+    A truncated final element raises ValueError.
 
     are_packed_values_signed: Indicates if the packed_values were packed from signed integers. If
         True, the n-bit number unpacked from packed_values will be interpreted as signed integers,
@@ -813,18 +815,20 @@ def restore_elements_from_packed_bits(
             f"Only support int8 or uint8 packed_values, but got {packed_values.dtype}"
         )
 
-    bitarray = np.unpackbits(packed_values, bitorder="little")
-    pad_required = bitarray.size % nbits != 0
-    if pad_required:
-        bitarray = np.concatenate([bitarray, np.zeros(nbits - bitarray.size % nbits)]).astype(
-            bitarray.dtype
+    # NumPy integer inputs (for example, from np.prod) can overflow when multiplied.
+    nbits = operator.index(nbits)
+    element_num = operator.index(element_num)
+    if not 1 <= nbits <= 8 or element_num < 0:
+        raise ValueError("Expected 1 to 8 bits per element and a nonnegative element count.")
+
+    # Check the length first because unpackbits zero-pads a count larger than the input.
+    bit_count = nbits * element_num
+    if bit_count > packed_values.size * 8:
+        raise ValueError(
+            f"Expected {bit_count} bits for {element_num} elements, "
+            f"but only {packed_values.size * 8} bits are available."
         )
-        if bitarray.size % nbits != 0:
-            raise ValueError(
-                f"The length of bitarray ({bitarray.size}) should be divisible by "
-                f"nbits ({nbits})."
-            )
-    bitarray = bitarray.reshape(-1, nbits)[:element_num, :]
+    bitarray = np.unpackbits(packed_values, count=bit_count, bitorder="little").reshape(-1, nbits)
     # The np.packbits doesn't work well for signed int if we feed `bitarray` to it directly.
     # For example, the original signed int is -6, which is packed as 1010 for 4-bit representation,
     # and here `bitarray` is [[0, 1, 0, 1]], where the value will be interpreted as 10 (b'1010')
