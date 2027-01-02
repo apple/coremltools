@@ -6397,6 +6397,10 @@ def _avg_pool(context, node, inputs):
                 raise ValueError('pool3D with ceil mode=True and include_pad=True not supported')
         pad = new_pad
 
+    if ceil_mode and not np.any(pad):
+        # torch never counts the extra cells added by ceil_mode, even if count_include_pad=True
+        include_pad = False
+
     pool = mb.avg_pool(
         x=x,
         kernel_sizes=kernel_sizes,

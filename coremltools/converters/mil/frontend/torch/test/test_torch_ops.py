@@ -3595,6 +3595,7 @@ class TestAvgPool(TorchBaseTest):
                     ((1, 3, 10), 1, 2, 1, True, True),
                     ((1, 3, 10), 3, 2, 0, True, False),
                     ((1, 3, 10), 1, 1, 1, True, True),
+                    ((1, 3, 7), 2, 3, 0, True, True),
                 ],
             )
         ],
@@ -3627,6 +3628,8 @@ class TestAvgPool(TorchBaseTest):
             frontend=frontend,
             backend=backend,
             compute_unit=compute_unit,
+            # large values, because fp16 tests allow an absolute error of 0.5
+            rand_range=(10.0, 20.0),
         )
 
     @pytest.mark.parametrize(
@@ -3660,6 +3663,7 @@ class TestAvgPool(TorchBaseTest):
                     ((1, 3, 10, 10), 1, 2, 1, True, True),
                     ((1, 3, 10, 10), 3, 2, 0, True, False),
                     ((1, 3, 10, 10), 1, 1, 1, True, True),
+                    ((1, 3, 7, 7), 2, 3, 0, True, True),
                 ],
             )
         ],
@@ -3692,6 +3696,8 @@ class TestAvgPool(TorchBaseTest):
             frontend=frontend,
             backend=backend,
             compute_unit=compute_unit,
+            # large values, because fp16 tests allow an absolute error of 0.5
+            rand_range=(10.0, 20.0),
         )
 
     @pytest.mark.parametrize(
