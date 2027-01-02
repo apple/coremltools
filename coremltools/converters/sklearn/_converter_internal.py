@@ -101,6 +101,10 @@ def _is_sklearn_model(sk_obj):
     return isinstance(sk_obj, sk_Pipeline) or sk_obj.__class__ in _converter_lookup
 
 
+def _is_passthrough(step):
+    return step is None or (isinstance(step, str) and step == "passthrough")
+
+
 def _convert_sklearn_model(
     input_sk_obj, input_features=None, output_feature_names=None, class_labels=None
 ):
@@ -118,7 +122,9 @@ def _convert_sklearn_model(
         input_features = "input"
 
     if isinstance(input_sk_obj, sk_Pipeline):
-        sk_obj_list = input_sk_obj.steps
+        sk_obj_list = [
+            (name, step) for name, step in input_sk_obj.steps if not _is_passthrough(step)
+        ]
     else:
         sk_obj_list = [("SKObj", input_sk_obj)]
 
@@ -242,7 +248,11 @@ def _convert_sklearn_model(
 
     # Now, validate the sequence of transformers to make sure we have something
     # that can work with all of this.
-    for i, (_, _, m) in enumerate(obj_list[:-1]):
+    # With a final passthrough, even the last active step must be a transformer.
+    transformer_steps = obj_list[:-1]
+    if isinstance(input_sk_obj, sk_Pipeline) and _is_passthrough(input_sk_obj.steps[-1][1]):
+        transformer_steps = obj_list
+    for i, (_, _, m) in enumerate(transformer_steps):
         if m.model_type != "transformer":
             raise ValueError(
                 "Only a sequence of transformer classes followed by a "
